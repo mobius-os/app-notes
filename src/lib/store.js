@@ -14,7 +14,8 @@
 import { buildIndex } from './index-cache.js'
 import { attachmentPath, extFromType, referencedAttachments } from './attachments.js'
 import { notePath } from './note-doc.js'
-import { leaseAttachment, releaseAttachment, inflightAttachmentPaths } from './attachment-leases.js'
+import { parseFrontmatter } from './frontmatter.js'
+import { leaseAttachment, releaseAttachment, inflightAttachmentPaths, attachmentLeaseRevision } from './attachment-leases.js'
 
 // Re-export so callers that already reach for attachments through the store can
 // release a lease without a second import; the editor also imports it directly.
@@ -35,11 +36,9 @@ function extFromName(name) {
   return m ? m[1].toLowerCase() : null
 }
 
-// Enumerate notes/ and read each JSON document. Offline-capable (list + get both
-// read through the runtime's cache). Skips anything without a valid id and any
-// non-.json entry (a half-migrated dir may still hold a legacy .md the migration
-// pass converts). The collection owns this for the app; this copy backs the
-// attachment GC, which must read the AUTHORITATIVE on-disk note set.
+// Only attachment cleanup uses this enumeration. A deferred or queued
+// import can leave the Markdown file as the sole durable copy, so count
+// its references too without adding a second note to the collection.
 export async function listNotes() {
   let listing
   try {
@@ -48,12 +47,20 @@ export async function listNotes() {
       : { entries: await S().list('notes'), complete: window.mobius?.online !== false }
   } catch { return null }
   if (!listing || listing.complete !== true) return null
-  const entries = listing.entries || []
+  if (!Array.isArray(listing.entries)) return null
   const out = []
-  for (const e of entries || []) {
-    if (e.type !== 'file' || !e.name.endsWith('.json')) continue
+  for (const e of listing.entries) {
+    if (e.type !== 'file') continue
     let doc
-    try { doc = await S().get(e.path) } catch { return null }
+    try {
+      if (e.name.endsWith('.md')) {
+        const text = await S().getText(e.path)
+        if (typeof text !== 'string') return null
+        doc = parseFrontmatter(text)
+      } else if (e.name.endsWith('.json')) {
+        doc = await S().get(e.path)
+      } else continue
+    } catch { return null }
     // Complete directory membership does not imply every member body is
     // cached. GC must stop if even one listed note is missing or malformed.
     if (!doc || !doc.meta || !doc.meta.id) return null
@@ -122,6 +129,7 @@ export async function putAttachment(file) {
 // also transiently drop a ref). Pinning the open body's refs closes that window so
 // a transient stale write can never orphan an in-use blob.
 export async function gcAttachments(pin = []) {
+  const revision = attachmentLeaseRevision()
   let listing
   try {
     listing = typeof S().listWithStatus === 'function'
@@ -141,6 +149,9 @@ export async function gcAttachments(pin = []) {
   // (the note write is still in flight). Freeing it here is the multi-image race.
   for (const p of inflightAttachmentPaths()) referenced.add(p)
   for (const e of live) {
+    // A save or reattachment during any await invalidates our snapshot.
+    // Leave remaining orphans for the next sweep.
+    if (attachmentLeaseRevision() !== revision) return
     if (referenced.has(e.path)) continue
     try { await S().remove(e.path) } catch {}
   }

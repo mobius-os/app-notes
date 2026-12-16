@@ -229,3 +229,68 @@ test('GC skips deletion when membership is complete but a listed note body is no
     globalThis.window = prior
   }
 })
+
+test('a failed legacy import still owns its image and file attachments', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  const { migrateNote } = await import('../src/lib/migrate.js')
+  h.seed('notes/old.md', '---\nid: old\nattachments: [attachments/file.pdf]\n---\n![photo](attachments/image.png)', 'text')
+  for (const name of ['file.pdf', 'image.png', 'unused.png']) h.seed('attachments/' + name, new Blob(['fixture']), 'blob')
+  h.forceDeadLetter('notes/old.json')
+  assert.equal(await migrateNote('old'), 'deferred')
+  await store.gcAttachments()
+  assert.equal(h.raw.has('attachments/file.pdf'), true)
+  assert.equal(h.raw.has('attachments/image.png'), true)
+  assert.equal(h.raw.has('attachments/unused.png'), false)
+})
+
+test('cleanup waits when a listed legacy note cannot be read', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  h.seed('notes/old.md', 'pending import', 'text')
+  h.seed('attachments/live.png', new Blob(['fixture']), 'blob')
+  h.storage.getText = async () => null
+  await store.gcAttachments()
+  assert.equal(h.raw.has('attachments/live.png'), true)
+})
+
+test('a save releasing its lease during a stale note listing cannot lose its attachment', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  const { path } = await store.putAttachment(new Blob(['first'], { type: 'image/png' }))
+  const list = h.storage.list
+  h.storage.list = async prefix => {
+    const entries = await list(prefix)
+    if (prefix === 'notes') {
+      h.seed('notes/new.json', { meta: { id: 'new', attachments: [path] }, body: '' })
+      store.releaseAttachment(path)
+    }
+    return entries
+  }
+  await store.gcAttachments()
+  assert.equal(h.raw.has(path), true)
+})
+
+test('reusing a blob during earlier removals protects it until a fresh sweep', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  const blob = new Blob(['second'], { type: 'image/png' })
+  const { path } = await store.putAttachment(blob)
+  store.releaseAttachment(path)
+  h.seed('attachments/0-first.png', blob, 'blob')
+  const list = h.storage.list
+  h.storage.list = async prefix => (await list(prefix)).sort((a, b) => a.name.localeCompare(b.name))
+  const remove = h.storage.remove
+  let reused
+  h.storage.remove = async key => {
+    if (key === 'attachments/0-first.png') reused = await store.putAttachment(blob)
+    return remove(key)
+  }
+  try {
+    await store.gcAttachments()
+    assert.equal(reused.path, path)
+    assert.equal(h.raw.has(path), true)
+  } finally { if (reused) store.releaseAttachment(reused.path) }
+  await store.gcAttachments()
+  assert.equal(h.raw.has(path), false)
+})
