@@ -111,12 +111,15 @@ export async function migrateNote(id) {
 export async function migrateLegacyNotes() {
   let entries
   try { entries = await S().list('notes') } catch { return [] }
+  const files = (entries || []).filter((e) => e.type === 'file')
+  // A .md kept beside its .json (queued or ambiguous imports) is settled; skip
+  // the per-note read so kept sources don't slow every startup.
+  const listedJson = new Set(files.map((e) => e.name).filter((name) => name.endsWith('.json')))
   const results = []
-  for (const e of entries || []) {
-    if (e.type !== 'file') continue
+  for (const e of files) {
     const id = idFromMd(e.name)
     if (!id) continue
-    results.push([id, await migrateNote(id)])
+    results.push([id, listedJson.has(`${id}.json`) ? 'already' : await migrateNote(id)])
   }
   return results
 }

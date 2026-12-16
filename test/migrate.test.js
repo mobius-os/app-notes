@@ -264,3 +264,17 @@ test('a legacy title the writer JSON-escaped imports exactly and retires its sou
     assert.equal(h.server.has('notes/a.md'), false)
   })
 })
+
+test('a startup sweep does not re-read notes whose kept source sits beside their JSON', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.seed('notes/a.md', md('a', 'body', { title: '' }), 'text')
+    assert.equal(await migrateNote('a'), 'imported')
+    const get = h.storage.get
+    let reads = 0
+    h.storage.get = async (...args) => { reads += 1; return get(...args) }
+    assert.deepEqual(await migrateLegacyNotes(), [['a', 'already']])
+    assert.equal(reads, 0)
+    assert.ok(h.server.has('notes/a.md'))
+  })
+})
