@@ -192,3 +192,52 @@ test('(mock fidelity) a forced set() LIES: returns synced but does not persist s
   // Server is unchanged; the optimistic value is not effective.
   assert.equal((await h.storage.get('notes/keep.json')).body, 'old')
 })
+
+test('migration defers on a failed destination read instead of replacing newer work', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.seed('notes/a.md', md('a', 'old'), 'text')
+    h.seed(notePath('a'), { meta: { id: 'a' }, body: 'new' }, 'json')
+    h.storage.get = async () => { throw new Error('read unavailable') }
+    assert.equal(await migrateNote('a'), 'deferred')
+    assert.equal(h.server.get(notePath('a')).value.body, 'new')
+    assert.ok(h.server.has('notes/a.md'))
+  })
+})
+
+test('migration leaves a destination with a different internal note id intact', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.seed('notes/a.md', md('a', 'old'), 'text')
+    h.seed(notePath('a'), { meta: { id: 'other' }, body: 'different note' }, 'json')
+    assert.equal(await migrateNote('a'), 'deferred')
+    assert.equal(h.server.get(notePath('a')).value.body, 'different note')
+    assert.ok(h.server.has('notes/a.md'))
+  })
+})
+
+test('a concurrent destination create wins over the legacy import', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.seed('notes/a.md', md('a', 'old'), 'text')
+    const write = h.storage.durableWrite
+    h.storage.durableWrite = async (path, value, options) => {
+      h.seed(path, { meta: { id: 'a' }, body: 'new' }, 'json')
+      if (options.ifNoneMatch) h.forceDeadLetter(path, 412)
+      return write(path, value, options)
+    }
+    assert.equal(await migrateNote('a'), 'deferred')
+    assert.equal(h.server.get(notePath('a')).value.body, 'new')
+    assert.ok(h.server.has('notes/a.md'))
+  })
+})
+
+test('Windows line endings in legacy headers do not hide the note or change its body', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    const body = 'first\r\n---\r\nsecond\r\n'
+    h.seed('notes/a.md', '---\r\nid: a\r\n---\r\n' + body, 'text')
+    assert.equal(await migrateNote('a'), 'migrated')
+    assert.equal(h.server.get(notePath('a')).value.body, body)
+  })
+})

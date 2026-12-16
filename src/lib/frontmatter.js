@@ -19,11 +19,11 @@ function parseScalar(raw) {
   if (s === 'true') return true
   if (s === 'false') return false
   if (s === 'null' || s === '~') return null
-  // Quoted string: strip the quotes, no escape processing needed for our values.
-  if ((s[0] === '"' && s[s.length - 1] === '"') ||
-      (s[0] === "'" && s[s.length - 1] === "'")) {
-    return s.slice(1, -1)
+  // The legacy writer used JSON.stringify for ambiguous scalars.
+  if (s.startsWith('"') && s.endsWith('"')) {
+    try { return JSON.parse(s) } catch { return s.slice(1, -1) }
   }
+  if (s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1)
   // Number: only when the whole token is numeric (so `2026-06-03…` stays a string).
   if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s)
   return s
@@ -34,7 +34,25 @@ function parseValue(raw) {
   if (s[0] === '[' && s[s.length - 1] === ']') {
     const inner = s.slice(1, -1).trim()
     if (inner === '') return []
-    return inner.split(',').map((el) => parseScalar(el))
+    // A quoted element may itself contain commas. Only a quote at the
+    // start of an element opens a string (an apostrophe in a word does not).
+    const values = []
+    let start = 0
+    let quote = ''
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i]
+      if (quote) {
+        if (ch === '\\' && quote === '"') i++
+        else if (ch === quote) quote = ''
+      } else if (ch === ',') {
+        values.push(parseScalar(inner.slice(start, i)))
+        start = i + 1
+      } else if ((ch === '"' || ch === "'") && !inner.slice(start, i).trim()) {
+        quote = ch
+      }
+    }
+    values.push(parseScalar(inner.slice(start)))
+    return values
   }
   return parseScalar(s)
 }
@@ -44,14 +62,14 @@ function parseValue(raw) {
 // frontmatter, and the first subsequent lone `---` closes it.
 export function parseFrontmatter(md) {
   const text = String(md)
-  if (!text.startsWith(FENCE + '\n') && text !== FENCE) {
+  if (!text.startsWith('---\n') && !text.startsWith('---\r\n')) {
     return {meta: {}, body: text}
   }
   const lines = text.split('\n')
   // lines[0] is the opening fence. Find the closing fence.
   let close = -1
   for (let i = 1; i < lines.length; i++) {
-    if (lines[i] === FENCE) {
+    if (lines[i] === FENCE || lines[i] === FENCE + '\r') {
       close = i
       break
     }

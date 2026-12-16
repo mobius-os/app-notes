@@ -13,7 +13,7 @@
 //      newer edit from another device. The leftover .md is harmless (never read).
 //   2. Otherwise read the legacy notes/<id>.md (getText), parse frontmatter →
 //      { meta, body }; skip anything without a valid id.
-//   3. durableWrite notes/<id>.json. The .md is deleted ONLY when that write
+//   3. Create notes/<id>.json only if absent. The .md is deleted ONLY when that write
 //      resolves durability === 'synced' (the server confirmed it). A 'queued'
 //      (offline) write KEEPS the .md (queued is not proof of server arrival); a
 //      dead-lettered write KEEPS the .md and the next startup retries. So the .md
@@ -40,12 +40,11 @@ const idFromMd = (name) => (name.endsWith('.md') ? name.slice(0, -3) : null)
 //                non-.json entries, so it never double-shows the note.
 //   'already'  — a .json already exists for this id. We do NOT touch the .md here.
 //                Removing it would require re-writing the existing .json to 'confirm'
-//                it is on the server, but durableWrite is last-write-wins with no
-//                CAS/fresh-read: a re-put of our stale local copy could clobber a
+//                it is on the server, but an unconditional re-put could clobber a
 //                newer edit landed from another device. So we leave any leftover
 //                .md in place (still harmless — never authoritative, never listed).
 //   'skipped'  — no readable legacy note (already gone / malformed).
-//   'deferred' — the JSON write dead-lettered (a fatal 4xx the server refused);
+//   'deferred' — the destination could not be verified or created;
 //                the .md is KEPT and the next startup retries.
 // Never throws.
 //
@@ -57,26 +56,24 @@ const idFromMd = (name) => (name.endsWith('.md') ? name.slice(0, -3) : null)
 // once its .json is provably on the server.
 export async function migrateNote(id) {
   let json
-  try { json = await S().get(notePath(id)) } catch { json = undefined }
-  if (json && json.meta && json.meta.id === id) {
-    // A .json already exists for this exact id. Do not re-write it (clobber risk,
-    // see above) and do not delete the .md (we cannot prove the .json is on the
-    // server without a clobbering re-put). Any leftover .md is a dormant fallback.
-    return 'already'
-  }
+  try { json = await S().get(notePath(id)) } catch { return 'deferred' }
+  // Existing content is never ours to replace, even when a historical file
+  // has an internal note id different from its filename.
+  if (json != null) return json.meta?.id === id ? 'already' : 'deferred'
 
-  // No .json yet — this run migrates the note. Parse the legacy .md.
   let text
   try { text = await S().getText(legacyPath(id)) } catch { text = null }
   if (text == null) return 'skipped'
   const { meta, body } = parseFrontmatter(text)
   if (!meta || !meta.id) return 'skipped'
 
+  // A missing cached value is not proof of absence. Create only: a newer
+  // document may already exist on the server or arrive before an offline drain.
   // durableWrite resolves DURABLE (synced | queued) or REJECTS DurableWriteError on
   // a dead-letter (a fatal 4xx). set() is NOT used: it falsely reports {synced} for
   // a dead-lettered write, which would delete the .md while the .json never landed.
   let res
-  try { res = await S().durableWrite(notePath(id), { meta, body }, { kind: 'json' }) }
+  try { res = await S().durableWrite(notePath(id), { meta, body }, { kind: 'json', ifNoneMatch: true }) }
   catch { return 'deferred' } // dead-lettered — keep the .md, retry next startup
   if (res && res.durability === 'synced') {
     // Server CONFIRMED the .json. Only now is the .md fallback safe to remove.

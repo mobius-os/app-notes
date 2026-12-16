@@ -73,3 +73,14 @@ test('body with a leading --- is not mistaken for frontmatter close', () => {
   assert.equal(meta.id, 'a')
   assert.equal(body, 'intro\n\n---\n\noutro')
 })
+
+test('quoted tags keep embedded commas and escapes alongside unquoted tags', () => {
+  const meta = { tags: ['plain', 'north, south', 'say "hi", please', "owner’s pick", 'other'] }
+  assert.deepStrictEqual(parseFrontmatter(serializeNote(meta, '')).meta, meta)
+  assert.deepStrictEqual(parseFrontmatter("---\ntags: ['a, b', c]\n---\n").meta.tags, ['a, b', 'c'])
+})
+
+test('titles escaped by the legacy serializer are decoded exactly once', () => {
+  const meta = { title: 'Review: "first" vs "second"' }
+  assert.deepStrictEqual(parseFrontmatter(serializeNote(meta, '')).meta, meta)
+})
