@@ -44,7 +44,7 @@ signals.jsonl                text-free app activity signals
 
 The `body` field is plain Markdown. A startup migration safely converts legacy
 `notes/<id>.md` files and removes each legacy file only after its JSON replacement
-is server-confirmed.
+is server-confirmed and the legacy header had only one possible reading.
 
 ## Persistence and offline behavior
 

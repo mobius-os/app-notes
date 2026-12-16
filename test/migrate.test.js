@@ -241,3 +241,26 @@ test('Windows line endings in legacy headers do not hide the note or change its 
     assert.equal(h.server.get(notePath('a')).value.body, body)
   })
 })
+
+test('a legacy title of typed backslash text imports literally and keeps its source', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.seed('notes/a.md', md('a', 'body', { title: '"release\\u002dnotes"' }), 'text')
+    assert.equal(await migrateNote('a'), 'imported')
+    assert.equal(h.server.get(notePath('a')).value.meta.title, 'release\\u002dnotes')
+    assert.ok(h.server.has('notes/a.md'), 'the ambiguous source is not discarded after a guess')
+  })
+})
+
+test('a legacy title the writer JSON-escaped imports exactly and retires its source', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    const title = 'Review: "first"\tvs "second"'
+    h.seed('notes/a.md', md('a', 'body', { title, tags: ['"draft', 'north, south: east'] }), 'text')
+    assert.equal(await migrateNote('a'), 'migrated')
+    const { meta } = h.server.get(notePath('a')).value
+    assert.equal(meta.title, title)
+    assert.deepStrictEqual(meta.tags, ['"draft', 'north, south: east'])
+    assert.equal(h.server.has('notes/a.md'), false)
+  })
+})
