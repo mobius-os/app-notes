@@ -526,6 +526,16 @@ export default function App({ appId }) {
     openEditor(id).catch(() => setView({ mode: 'editor', id }))
   }, [openEditor])
 
+  const clearSaveFailure = (id) => {
+    setSaveError((e) => (e && e.id === id ? null : e))
+    setFailedSaveIds((s) => { if (!s.has(id)) return s; const n = new Set(s); n.delete(id); return n })
+  }
+  const reportSaveFailure = (id, err) => {
+    window.mobius?.signal?.('error', { message: err?.message ?? 'save failed', source: 'writeNote' })
+    setSaveError({ id, message: 'Could not save — your edit is kept. Retrying when possible.' })
+    setFailedSaveIds((s) => (s.has(id) ? s : new Set(s).add(id)))
+  }
+
   // Persist a note's full document ({ meta, body }). EXACTLY ONE writer touches a
   // given note path: the OPEN editor note writes through its live useDocument
   // hook (liveDoc.update — the literal per-note document); every other note (grid
@@ -554,8 +564,7 @@ export default function App({ appId }) {
       } else {
         ;({ result } = await collection.update(id, () => ({ meta: m, body })))
       }
-      setSaveError((e) => (e && e.id === id ? null : e))
-      setFailedSaveIds((s) => { if (!s.has(id)) return s; const n = new Set(s); n.delete(id); return n })
+      clearSaveFailure(id)
       if (isDraftCommit) {
         setDraftNow(null)
         // First durable save of a draft == a real creation (distinct from autosaves).
@@ -575,9 +584,7 @@ export default function App({ appId }) {
       // action must not report success. The saveError we set here drives the
       // visible 'Save failed' banner — in the editor (status) and, when no editor
       // is open, the grid-level banner. Same honest surfacing on both paths.
-      window.mobius?.signal?.('error', { message: err?.message ?? 'save failed', source: 'writeNote' })
-      setSaveError({ id, message: 'Could not save — your edit is kept. Retrying when possible.' })
-      setFailedSaveIds((s) => (s.has(id) ? s : new Set(s).add(id)))
+      reportSaveFailure(id, err)
       throw err
     }
   }, [openId, upsert, collection, scheduleGc, setDraftNow, canGcAfterDurableResult])
@@ -616,30 +623,43 @@ export default function App({ appId }) {
     await writeNote(stamped, body, { precomputedHash: nextHash })
   }, [writeNote, setDraftNow])
 
-  const togglePin = useCallback(async (id) => {
+  // Pin/color/lock change only metadata of a closed note. The grid's copy may be
+  // stale, so the change is applied to the document read inside the conditional
+  // update: a fresh version never carries an old body, and a note that read
+  // shows was deleted loses its card instead of being recreated.
+  const changeMeta = useCallback(async (id, patchFor) => {
     if (draft && draft.meta.id === id) {
-      setDraftNow((d) => ({ ...d, meta: { ...d.meta, pinned: !d.meta.pinned } }))
+      setDraftNow((d) => ({ ...d, meta: { ...d.meta, ...patchFor(d.meta) } }))
       return
     }
     const n = await ensureAuthoritative(id)
-    if (n) persist({ ...n.meta, pinned: !n.meta.pinned }, n.body).catch(() => {}) // saveError surfaces via the grid banner
-  }, [draft, ensureAuthoritative, persist, setDraftNow])
-  const setColor = useCallback(async (id, color) => {
-    if (draft && draft.meta.id === id) {
-      setDraftNow((d) => ({ ...d, meta: { ...d.meta, color } }))
-      return
+    if (!n) return
+    const patch = patchFor(n.meta)
+    const unchanged = Object.keys(patch).every((key) => (n.meta[key] ?? null) === (patch[key] ?? null))
+    if (unchanged && !failedSaveIdsRef.current.has(id)) return
+    upsert({ ...n.meta, ...patch }, n.body)
+    try {
+      const { result, value } = await collection.update(id, async (prev) => {
+        if (!prev) return null
+        const meta = bumpRev({ ...prev.meta, ...patch })
+        meta.content_hash = await contentHash(meta, prev.body)
+        return { meta, body: prev.body }
+      })
+      clearSaveFailure(id)
+      if (!value) {
+        setNotesNow((prev) => prev.filter((note) => note.meta.id !== id))
+        return
+      }
+      upsert(value.meta, value.body)
+      window.mobius?.signal?.('item_updated', { type: value.meta.type || 'note', durability: result?.durability })
+    } catch (err) {
+      reportSaveFailure(id, err) // surfaces via the grid banner
     }
-    const n = await ensureAuthoritative(id)
-    if (n) persist({ ...n.meta, color }, n.body).catch(() => {}) // saveError surfaces via the grid banner
-  }, [draft, ensureAuthoritative, persist, setDraftNow])
-  const toggleLock = useCallback(async (id) => {
-    if (draft && draft.meta.id === id) {
-      setDraftNow((d) => ({ ...d, meta: { ...d.meta, locked: !d.meta.locked } }))
-      return
-    }
-    const n = await ensureAuthoritative(id)
-    if (n) persist({ ...n.meta, locked: !n.meta.locked }, n.body).catch(() => {}) // saveError surfaces via the grid banner
-  }, [draft, ensureAuthoritative, persist, setDraftNow])
+  }, [draft, ensureAuthoritative, upsert, collection, setDraftNow, setNotesNow])
+
+  const togglePin = useCallback((id) => changeMeta(id, (meta) => ({ pinned: !meta.pinned })), [changeMeta])
+  const setColor = useCallback((id, color) => changeMeta(id, () => ({ color })), [changeMeta])
+  const toggleLock = useCallback((id) => changeMeta(id, (meta) => ({ locked: !meta.locked })), [changeMeta])
 
   // Delete a note: remove its canonical document via the collection (the runtime
   // queues the delete offline and drains it on reconnect), then sweep orphaned
