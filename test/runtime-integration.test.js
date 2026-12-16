@@ -191,3 +191,60 @@ test('runtime useDocument: a dead-lettered write surfaces lastError (no false sa
   assert.ok(doc.get().lastError, 'lastError is set — the failure is visible, not a false save')
   doc.cleanup()
 })
+
+// A create-only legacy import that loses to a note another device created must
+// leave that note alone and must not come back as a "recovered offline edit".
+async function importAgainstExistingNote({ offline }) {
+  const { freshEnv, waitFor, tick } = await import(HARNESS)
+  const { server } = freshEnv()
+  const { makeStorage } = await import(RUNTIME)
+  const { makeNoteCollection } = await import('../src/lib/collection.js')
+  const { migrateNote } = await import('../src/lib/migrate.js')
+  const storage = makeStorage({ appId: '1', getToken: async () => appToken() })
+  const prev = globalThis.window.mobius
+  globalThis.window.mobius = { storage, runtimeFeatures: { authoritativeVersionedReads: true }, signal() {} }
+  const delivered = []
+  const detach = storage.onConflict((conflict) => { delivered.push(conflict) })
+  const collection = makeNoteCollection()
+  try {
+    const current = { meta: { id: 'a', title: 'Current' }, body: 'current body' }
+    server.seed('notes/a.md', '---\nid: a\ntitle: Old\n---\nold body', 'text', 'text/markdown')
+    const getText = storage.getText
+    storage.getText = async (path) => {
+      const text = await getText(path)
+      // Between the absence check and the create, the destination appears on
+      // the server (another device), or this device drops offline.
+      if (offline) server.setOnline(false)
+      else server.seed(notePath('a'), current)
+      return text
+    }
+    assert.equal(await migrateNote('a'), offline ? 'queued' : 'deferred')
+    if (offline) {
+      server.seed(notePath('a'), current)
+      server.setOnline(true)
+      await storage._drain()
+    }
+    await waitFor(() => delivered.length === 1)
+    // Registration replays every unacknowledged conflict. Once none replays,
+    // the collection's listener has finished handling (and acknowledged) it.
+    await waitFor(async () => {
+      const replayed = []
+      const probe = storage.onConflict((conflict) => { replayed.push(conflict) })
+      await tick(5)
+      probe()
+      return replayed.length === 0
+    })
+    assert.deepStrictEqual(server.serverValue(notePath('a')), current)
+    assert.ok(server.serverHas('notes/a.md'), 'the legacy source is kept')
+    const listed = (await storage.list('notes')).map((entry) => entry.name).sort()
+    assert.deepEqual(listed, ['a.json', 'a.md'], 'no recovery note is created')
+  } finally {
+    collection.destroy()
+    detach()
+    globalThis.window.mobius = prev
+  }
+}
+
+test('runtime: a legacy import refused online leaves no recovery note', { skip: !HAVE_RUNTIME ? 'platform runtime not present' : false }, () => importAgainstExistingNote({ offline: false }))
+
+test('runtime: a queued legacy import refused on reconnect leaves no recovery note', { skip: !HAVE_RUNTIME ? 'platform runtime not present' : false }, () => importAgainstExistingNote({ offline: true }))

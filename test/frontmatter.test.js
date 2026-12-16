@@ -73,3 +73,46 @@ test('body with a leading --- is not mistaken for frontmatter close', () => {
   assert.equal(meta.id, 'a')
   assert.equal(body, 'intro\n\n---\n\noutro')
 })
+
+test('quoted tags keep embedded commas and escapes alongside unquoted tags', () => {
+  const meta = { tags: ['plain', 'north, south', 'say "hi", please', "owner’s pick", 'other'] }
+  assert.deepStrictEqual(parseFrontmatter(serializeNote(meta, '')).meta, meta)
+  assert.deepStrictEqual(parseFrontmatter("---\ntags: ['a, b', c]\n---\n").meta.tags, ['a, b', 'c'])
+})
+
+test('titles escaped by the legacy serializer are decoded exactly once', () => {
+  const meta = { title: 'Review: "first" vs "second"' }
+  assert.deepStrictEqual(parseFrontmatter(serializeNote(meta, '')).meta, meta)
+})
+
+test('a literal leading quote in a bare tag keeps the tags after it', () => {
+  for (const quote of ['"', "'"]) {
+    const meta = { tags: [`${quote}draft`, 'next', 'final'] }
+    const parsed = parseFrontmatter(serializeNote(meta, ''))
+    assert.deepStrictEqual(parsed.meta, meta)
+    assert.equal(parsed.ambiguous, false)
+  }
+})
+
+test('JSON escapes are decoded only where the legacy writer produced them', () => {
+  // Typed text that merely looks like JSON was written verbatim.
+  const literal = parseFrontmatter(serializeNote({ title: '"release\\u002dnotes"' }, ''))
+  assert.equal(literal.meta.title, 'release\\u002dnotes')
+  assert.equal(literal.ambiguous, true, 'the quotes may have been typed, so the reading is a guess')
+
+  const escaped = parseFrontmatter(serializeNote({ title: 'Plan: "a"\tb' }, ''))
+  assert.equal(escaped.meta.title, 'Plan: "a"\tb')
+  assert.equal(escaped.ambiguous, false)
+})
+
+test('a header the legacy writer could produce from different values is ambiguous', () => {
+  const tab = serializeNote({ title: '\t' }, '')
+  assert.equal(serializeNote({ title: '"\\t"' }, ''), tab)
+  assert.equal(parseFrontmatter(tab).ambiguous, true)
+
+  const quotedTag = serializeNote({ tags: ['north, south'] }, '')
+  assert.equal(serializeNote({ tags: ['"north', 'south"'] }, ''), quotedTag)
+  assert.equal(parseFrontmatter(quotedTag).ambiguous, true)
+
+  assert.equal(parseFrontmatter(serializeNote({ title: 'Plain', tags: ['a: b, c'] }, '')).ambiguous, false)
+})

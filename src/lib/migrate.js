@@ -13,11 +13,13 @@
 //      newer edit from another device. The leftover .md is harmless (never read).
 //   2. Otherwise read the legacy notes/<id>.md (getText), parse frontmatter →
 //      { meta, body }; skip anything without a valid id.
-//   3. durableWrite notes/<id>.json. The .md is deleted ONLY when that write
+//   3. Create notes/<id>.json only if absent. The .md is deleted ONLY when that write
 //      resolves durability === 'synced' (the server confirmed it). A 'queued'
 //      (offline) write KEEPS the .md (queued is not proof of server arrival); a
 //      dead-lettered write KEEPS the .md and the next startup retries. So the .md
-//      is never removed unless its .json is provably on the server.
+//      is never removed unless its .json is provably on the server, and never
+//      when the legacy header could be read more than one way (the .md is then
+//      the only exact copy of what was typed).
 //
 // `list('notes')` returns BOTH .md and .json during the transition; the new
 // collection.list() ignores non-.json entries, so a half-migrated dir still
@@ -30,9 +32,26 @@ const S = () => window.mobius.storage
 
 const idFromMd = (name) => (name.endsWith('.md') ? name.slice(0, -3) : null)
 
+// Marks the create-only import write in the runtime's conflict context. A
+// refused import is not an edit: the existing note wins and the .md stays, so
+// the collection's conflict listener acknowledges it without a recovery copy.
+const LEGACY_IMPORT = 'notes-legacy-import'
+const LEGACY_IMPORT_CONTEXT = { kind: LEGACY_IMPORT }
+
+export function isLegacyImportConflict(conflict) {
+  const context = conflict?.conflictContext
+  const intents = typeof S().conflictContextItems === 'function'
+    ? S().conflictContextItems(context)
+    : (context == null ? [] : [context])
+  return intents.length > 0 && intents.every((intent) => intent?.kind === LEGACY_IMPORT)
+}
+
 // Migrate one legacy note id. Returns:
 //   'migrated' — JSON written and the server CONFIRMED it (durability 'synced');
 //                only then is the legacy .md removed.
+//   'imported' — JSON written and server-confirmed, but the legacy header was
+//                ambiguous (parseFrontmatter), so the .md is KEPT as the exact
+//                source. collection.remove() deletes it with the note.
 //   'queued'   — JSON durably outboxed offline (durability 'queued', guaranteed
 //                retry). The .md is KEPT: 'queued' is NOT proof the .json reached
 //                the server (the queued write can still dead-letter on drain). The
@@ -40,45 +59,45 @@ const idFromMd = (name) => (name.endsWith('.md') ? name.slice(0, -3) : null)
 //                non-.json entries, so it never double-shows the note.
 //   'already'  — a .json already exists for this id. We do NOT touch the .md here.
 //                Removing it would require re-writing the existing .json to 'confirm'
-//                it is on the server, but durableWrite is last-write-wins with no
-//                CAS/fresh-read: a re-put of our stale local copy could clobber a
+//                it is on the server, but an unconditional re-put could clobber a
 //                newer edit landed from another device. So we leave any leftover
 //                .md in place (still harmless — never authoritative, never listed).
 //   'skipped'  — no readable legacy note (already gone / malformed).
-//   'deferred' — the JSON write dead-lettered (a fatal 4xx the server refused);
+//   'deferred' — the destination could not be verified or created;
 //                the .md is KEPT and the next startup retries.
 // Never throws.
 //
 // The .md is removed in EXACTLY ONE place — the 'synced' branch below, the single
-// run where this function parsed that .md, wrote its content as the .json, AND the
-// server confirmed the write. It is never removed on a local get() (which overlays
-// un-synced pending writes), never on 'queued', and never by re-confirming a
-// pre-existing .json. That is the invariant: a note's .md fallback disappears only
-// once its .json is provably on the server.
+// run where this function parsed that .md unambiguously, wrote its content as
+// the .json, AND the server confirmed the write. It is never removed on a local
+// get() (which overlays un-synced pending writes), never on 'queued', and never
+// by re-confirming a pre-existing .json. That is the invariant: a note's .md
+// fallback disappears only once its .json is provably on the server.
 export async function migrateNote(id) {
   let json
-  try { json = await S().get(notePath(id)) } catch { json = undefined }
-  if (json && json.meta && json.meta.id === id) {
-    // A .json already exists for this exact id. Do not re-write it (clobber risk,
-    // see above) and do not delete the .md (we cannot prove the .json is on the
-    // server without a clobbering re-put). Any leftover .md is a dormant fallback.
-    return 'already'
-  }
+  try { json = await S().get(notePath(id)) } catch { return 'deferred' }
+  // Existing content is never ours to replace, even when a historical file
+  // has an internal note id different from its filename.
+  if (json != null) return json.meta?.id === id ? 'already' : 'deferred'
 
-  // No .json yet — this run migrates the note. Parse the legacy .md.
   let text
   try { text = await S().getText(legacyPath(id)) } catch { text = null }
   if (text == null) return 'skipped'
-  const { meta, body } = parseFrontmatter(text)
+  const { meta, body, ambiguous } = parseFrontmatter(text)
   if (!meta || !meta.id) return 'skipped'
 
+  // A missing cached value is not proof of absence. Create only: a newer
+  // document may already exist on the server or arrive before an offline drain.
   // durableWrite resolves DURABLE (synced | queued) or REJECTS DurableWriteError on
   // a dead-letter (a fatal 4xx). set() is NOT used: it falsely reports {synced} for
   // a dead-lettered write, which would delete the .md while the .json never landed.
   let res
-  try { res = await S().durableWrite(notePath(id), { meta, body }, { kind: 'json' }) }
+  try { res = await S().durableWrite(notePath(id), { meta, body }, {
+    kind: 'json', ifNoneMatch: true, conflictContext: LEGACY_IMPORT_CONTEXT,
+  }) }
   catch { return 'deferred' } // dead-lettered — keep the .md, retry next startup
   if (res && res.durability === 'synced') {
+    if (ambiguous) return 'imported'
     // Server CONFIRMED the .json. Only now is the .md fallback safe to remove.
     try { await S().remove(legacyPath(id)) } catch {}
     return 'migrated'
@@ -92,12 +111,15 @@ export async function migrateNote(id) {
 export async function migrateLegacyNotes() {
   let entries
   try { entries = await S().list('notes') } catch { return [] }
+  const files = (entries || []).filter((e) => e.type === 'file')
+  // A .md kept beside its .json (queued or ambiguous imports) is settled; skip
+  // the per-note read so kept sources don't slow every startup.
+  const listedJson = new Set(files.map((e) => e.name).filter((name) => name.endsWith('.json')))
   const results = []
-  for (const e of entries || []) {
-    if (e.type !== 'file') continue
+  for (const e of files) {
     const id = idFromMd(e.name)
     if (!id) continue
-    results.push([id, await migrateNote(id)])
+    results.push([id, listedJson.has(`${id}.json`) ? 'already' : await migrateNote(id)])
   }
   return results
 }
