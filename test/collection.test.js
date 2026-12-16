@@ -867,3 +867,51 @@ for (const writer of ['collection', 'editor runtime']) {
     })
   }
 }
+
+test('a failed version read cannot turn a closed-note edit into an unconditional overwrite', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.storage.onConflict = () => () => {}
+    const c = makeNoteCollection()
+    const path = notePath('shared')
+    h.seed(path, note('shared', 'remembered'))
+    await c.load('shared')
+    h.seed(path, note('shared', 'newer edit'))
+    const read = h.storage.getWithVersion
+    h.storage.getWithVersion = async () => { throw new Error('version unavailable') }
+    try {
+      await assert.rejects(c.update('shared', prev => ({ ...prev, body: 'mine' })), /version unavailable/)
+      assert.equal(h.raw.get(path).value.body, 'newer edit')
+      h.storage.getWithVersion = read
+      await c.update('shared', prev => ({ ...prev, body: prev.body + ' plus mine' }))
+      assert.equal(h.raw.get(path).value.body, 'newer edit plus mine')
+    } finally { c.destroy() }
+  })
+})
+
+test('a failed version read is not proof that a new note path is free', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.storage.onConflict = () => () => {}
+    h.storage.getWithVersion = async () => { throw new Error('read interrupted') }
+    const c = makeNoteCollection()
+    try {
+      await assert.rejects(c.update('new', () => note('new', 'draft')), /read interrupted/)
+      assert.equal(h.raw.has(notePath('new')), false)
+    } finally { c.destroy() }
+  })
+})
+
+test('versioned offline reads still allow a queued edit', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.storage.onConflict = () => () => {}
+    h.setOnline(false)
+    const c = makeNoteCollection()
+    try {
+      const { result } = await c.update('new', () => note('new', 'offline'))
+      assert.equal(result.durability, 'queued')
+      assert.equal((await c.load('new')).body, 'offline')
+    } finally { c.destroy() }
+  })
+})

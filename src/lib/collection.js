@@ -278,7 +278,11 @@ export function makeNoteCollection() {
         } else {
           current = (await S().get(path)) ?? remembered
         }
-      } catch {}
+      } catch (error) {
+        // A failed version read must not downgrade a conditional save to
+        // an unconditional overwrite. Offline reads return a queued view.
+        if (supportsConflictRecovery) throw error
+      }
       const mine = fn(current ? { meta: current.meta, body: current.body } : null)
       // durableWrite resolves DURABLE (synced/queued) or REJECTS DurableWriteError
       // on a dead-letter; we let the rejection propagate so the caller surfaces it
