@@ -8,9 +8,9 @@ import { serializeNote } from '../src/lib/frontmatter.js'
 // The one-time legacy migration: notes/<id>.md (frontmatter-markdown) ->
 // notes/<id>.json ({ meta, body }). The load-bearing invariant: a note's legacy
 // .md fallback is removed ONLY ONCE its .json is provably ON THE SERVER
-// (durableWrite resolved 'synced'). Never on a local get() that overlays an
-// un-synced pending write, never on a 'queued' (offline) write, never by
-// re-confirming a pre-existing .json (a clobber-risking re-put). A crash or a
+// (durableWrite resolved 'synced', or an online versioned read returned it).
+// Never on a local get() that overlays an un-synced pending write, never on a
+// 'queued' (offline) write, never by re-putting a pre-existing .json. A crash or a
 // refused write mid-migration therefore never loses a note.
 
 function withWindow(harness, fn) {
@@ -56,11 +56,24 @@ test('does not overwrite an already-migrated .json that may hold newer edits', a
     assert.equal(res, 'already')
     // The JSON kept its newer content — never clobbered by a confirming re-put.
     assert.equal(h.server.get(notePath('c')).value.body, 'newer body')
-    // The stale .md is LEFT in place: we can't prove the .json is on the server
-    // without a clobber-risking re-write, so we keep the (harmless) fallback
-    // rather than risk overwriting the newer edit. It is never authoritative —
-    // collection.list() ignores non-.json — so it never resurrects stale content.
-    assert.equal(h.server.has('notes/c.md'), true)
+    // The server returned its own .json, so the stale .md is retired without
+    // any re-write of the newer edit.
+    assert.equal(h.server.has('notes/c.md'), false)
+  })
+})
+
+test('a queued or unconfirmed .json never retires the legacy .md', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.seed('notes/p.md', md('p', 'legacy'), 'text')
+    h.seedOverlay(notePath('p'), { meta: { id: 'p' }, body: 'queued' })
+    assert.equal(await migrateNote('p'), 'already')
+    assert.equal(h.server.has('notes/p.md'), true)
+    h.seed(notePath('p'), { meta: { id: 'p' }, body: 'queued' })
+    h.setOnline(false)
+    assert.equal(await migrateNote('p'), 'already')
+    assert.equal(h.server.has('notes/p.md'), true)
+    assert.equal(h.overlay.has('notes/p.md'), false, 'no offline removal was queued')
   })
 })
 
@@ -145,11 +158,12 @@ test('(dead-letter b) a queued migration keeps the .md until the .json is server
     // Drain the outbox (reconnect): the queued .json now lands on the server.
     await h.drain()
     assert.equal(h.server.get(notePath('y')).value.body, 'draft')
-    // The NEXT startup sees the .json on the server and the .md still present.
-    // It returns 'already' and (per the no-clobber rule) leaves the harmless .md.
+    // The NEXT startup reads the .json back from the server, so the .md is
+    // retired without re-writing (and possibly clobbering) the .json.
     const second = await migrateNote('y')
     assert.equal(second, 'already')
     assert.equal(h.server.get(notePath('y')).value.body, 'draft') // never clobbered
+    assert.equal(h.server.has('notes/y.md'), false)
   })
 })
 

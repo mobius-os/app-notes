@@ -12,7 +12,7 @@
 // from the notes, never authoritative.
 
 import { buildIndex } from './index-cache.js'
-import { attachmentPath, extFromType, referencedAttachments } from './attachments.js'
+import { attachmentPath, extFromType, noteAttachmentRefs, referencedAttachments } from './attachments.js'
 import { notePath } from './note-doc.js'
 import { parseFrontmatter } from './frontmatter.js'
 import { leaseAttachment, releaseAttachment, inflightAttachmentPaths, attachmentLeaseRevision } from './attachment-leases.js'
@@ -22,6 +22,7 @@ import { leaseAttachment, releaseAttachment, inflightAttachmentPaths, attachment
 export { releaseAttachment }
 
 const S = () => window.mobius.storage
+const offline = () => window.mobius?.online === false
 
 // Hash raw bytes for content-addressed attachments (crypto.subtle is available
 // in the same-origin secure-context iframe). hash.js handles string hashing for
@@ -36,35 +37,46 @@ function extFromName(name) {
   return m ? m[1].toLowerCase() : null
 }
 
-// Only attachment cleanup uses this enumeration. A deferred or queued
-// import can leave the Markdown file as the sole durable copy, so count
-// its references too without adding a second note to the collection.
-export async function listNotes() {
+// Deleting blobs needs membership the server has just reported. A
+// last-known listing is complete enough to draw the grid, but it can miss a
+// note another device saved while this one was offline, and a removal issued
+// offline is queued and replayed later without a fresh check.
+async function serverListing(prefix) {
   let listing
   try {
     listing = typeof S().listWithStatus === 'function'
-      ? await S().listWithStatus('notes')
-      : { entries: await S().list('notes'), complete: window.mobius?.online !== false }
+      ? await S().listWithStatus(prefix)
+      : { entries: await S().list(prefix), complete: true, source: offline() ? 'cache' : 'server' }
   } catch { return null }
-  if (!listing || listing.complete !== true) return null
-  if (!Array.isArray(listing.entries)) return null
+  if (!listing || listing.complete !== true || listing.source !== 'server') return null
+  return Array.isArray(listing.entries) ? listing.entries : null
+}
+
+// Only attachment cleanup uses this enumeration. A deferred or queued
+// import can leave the Markdown file as the sole durable copy, so count
+// its references too without adding a second note to the collection.
+// Markdown needs no note id for that: any readable text yields its links
+// and frontmatter attachments. Fail closed only where references really
+// cannot be determined (an unreadable file or a JSON body that is missing).
+export async function listNotes() {
+  const entries = await serverListing('notes')
+  if (!entries) return null
   const out = []
-  for (const e of listing.entries) {
+  for (const e of entries) {
     if (e.type !== 'file') continue
-    let doc
     try {
       if (e.name.endsWith('.md')) {
         const text = await S().getText(e.path)
         if (typeof text !== 'string') return null
-        doc = parseFrontmatter(text)
+        out.push(parseFrontmatter(text))
       } else if (e.name.endsWith('.json')) {
-        doc = await S().get(e.path)
-      } else continue
+        // Complete directory membership does not imply every member body is
+        // cached. GC must stop if even one listed note is missing or malformed.
+        const doc = await S().get(e.path)
+        if (!doc || !doc.meta || !doc.meta.id) return null
+        out.push({ meta: doc.meta, body: doc.body ?? '' })
+      }
     } catch { return null }
-    // Complete directory membership does not imply every member body is
-    // cached. GC must stop if even one listed note is missing or malformed.
-    if (!doc || !doc.meta || !doc.meta.id) return null
-    out.push({ meta: doc.meta, body: doc.body ?? '' })
   }
   return out
 }
@@ -115,7 +127,9 @@ export async function putAttachment(file) {
 // ANY note keeps it. Runs after a delete or an editor save, so deleting a note —
 // or editing an image/file ref out of a body — eventually frees its now-
 // unreachable blobs. Best-effort: a failed list/remove is swallowed (the blob
-// persists until the next sweep).
+// persists until the next sweep). Resolves 'deferred' when it stopped before
+// finishing (offline, unreadable notes, or a lease changed mid-sweep), so the
+// caller can sweep again once it reconnects; otherwise 'complete'.
 //
 // Unlike the pre-migration version, there is no separate "pending working copy"
 // union to add: the runtime's read-your-writes means listNotes() already sees an
@@ -130,30 +144,40 @@ export async function putAttachment(file) {
 // a transient stale write can never orphan an in-use blob.
 export async function gcAttachments(pin = []) {
   const revision = attachmentLeaseRevision()
-  let listing
-  try {
-    listing = typeof S().listWithStatus === 'function'
-      ? await S().listWithStatus('attachments')
-      : { entries: await S().list('attachments'), complete: window.mobius?.online !== false }
-  } catch { return }
-  // Deletion is the dangerous path: never collect from a partial directory.
-  if (!listing || listing.complete !== true) return
-  const entries = listing.entries || []
-  const live = entries && entries.length ? entries.filter((e) => e.type === 'file' && e.path.startsWith('attachments/')) : []
-  if (!live.length) return
+  const entries = await serverListing('attachments')
+  if (!entries) return 'deferred'
+  const live = entries.filter((e) => e.type === 'file' && e.path.startsWith('attachments/'))
+  if (!live.length) return 'complete'
   const notes = await listNotes().catch(() => null)
-  if (notes == null) return // couldn't read the authoritative set — skip; never free blindly
+  if (notes == null) return 'deferred' // couldn't read the authoritative set — never free blindly
   const referenced = referencedAttachments(notes)
   for (const p of pin) if (typeof p === 'string') referenced.add(p)
   // Pin every in-flight attachment: its blob exists but no note references it YET
   // (the note write is still in flight). Freeing it here is the multi-image race.
   for (const p of inflightAttachmentPaths()) referenced.add(p)
   for (const e of live) {
-    // A save or reattachment during any await invalidates our snapshot.
-    // Leave remaining orphans for the next sweep.
-    if (attachmentLeaseRevision() !== revision) return
+    // A save, reattachment or Undo hold during any await invalidates our
+    // snapshot, and going offline would queue the removal. Leave remaining
+    // orphans for the next sweep.
+    if (attachmentLeaseRevision() !== revision || offline()) return 'deferred'
     if (referenced.has(e.path)) continue
     try { await S().remove(e.path) } catch {}
+  }
+  return 'complete'
+}
+
+// Hold a deleted note's attachments for its Undo window. Its JSON is gone, so
+// no sweep can see these references; the lease also stops a sweep that read
+// the note set earlier. Call the returned release once Undo has restored the
+// note or the window has closed; extra calls do nothing.
+export function holdNoteAttachments(meta, body) {
+  const paths = [...noteAttachmentRefs(meta, body)]
+  for (const p of paths) leaseAttachment(p)
+  let held = true
+  return () => {
+    if (!held) return
+    held = false
+    for (const p of paths) releaseAttachment(p)
   }
 }
 

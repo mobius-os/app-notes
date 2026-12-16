@@ -222,6 +222,8 @@ export default function App({ appId }) {
   // to re-issue the write regardless of buffer equality, until it lands.
   const [failedSaveIds, setFailedSaveIds] = useState(() => new Set())
   const gcTimer = useRef(null)
+  // A sweep that stopped early (usually offline) owes a fresh one on reconnect.
+  const gcOwed = useRef(false)
   const indexTimer = useRef(null)
   const deleteUndoTimer = useRef(null)
   const editorNavOwned = useRef(false)
@@ -351,7 +353,9 @@ export default function App({ appId }) {
       const pin = cur
         ? [...(cur.meta.attachments || []), ...bodyAttachmentRefs(cur.body || '')]
         : []
-      store.gcAttachments(pin).catch(() => {})
+      store.gcAttachments(pin)
+        .then((outcome) => { gcOwed.current = outcome === 'deferred' })
+        .catch(() => {})
     }, 1500)
   }, [])
 
@@ -404,6 +408,7 @@ export default function App({ appId }) {
   useEffect(() => {
     const goOnline = () => {
       setOnline(true)
+      if (gcOwed.current) scheduleGc()
       collection.list().then((canonical) => {
         if (canonical != null) {
           setCollectionUnavailable(false)
@@ -419,7 +424,7 @@ export default function App({ appId }) {
       window.removeEventListener('online', goOnline)
       window.removeEventListener('offline', goOffline)
     }
-  }, [collection, setNotesNow])
+  }, [collection, setNotesNow, scheduleGc])
 
   // Persist the derived index cache as a PURE effect on committed notes — never as a
   // side effect inside a setNotes updater (see upsert). Skip the pre-load paint so
@@ -651,10 +656,12 @@ export default function App({ appId }) {
   }, [collection, scheduleGc, canGcAfterDurableResult])
 
   const finishDeleteUndoWindow = useCallback(() => {
-    if (!recentlyDeletedRef.current) return
+    const pending = recentlyDeletedRef.current
+    if (!pending) return
     if (deleteUndoTimer.current) clearTimeout(deleteUndoTimer.current)
     deleteUndoTimer.current = null
     setRecentlyDeletedNow(null)
+    pending.releaseAttachments()
     scheduleGc()
   }, [scheduleGc, setRecentlyDeletedNow])
 
@@ -673,12 +680,16 @@ export default function App({ appId }) {
       setSaveError({ id, kind: 'delete', message: 'Allow edits before deleting this note.' })
       return
     }
+    // Undo restores this exact note, so its attachments must outlive the
+    // delete until the window closes or the restore lands.
+    const releaseAttachments = n ? store.holdNoteAttachments(n.meta, n.body) : null
     if (n) {
       try {
         if (recentlyDeletedRef.current) finishDeleteUndoWindow()
         await queueDelete(id, { deferGc: true })
         window.mobius?.signal?.('item_deleted', { type: n.meta.type || 'note' })
       } catch (err) {
+        releaseAttachments()
         window.mobius?.signal?.('error', { message: err?.message ?? 'delete failed', source: 'deleteNote' })
         setSaveError({ id, kind: 'delete', message: 'Could not delete — the note is still here. Try again.' })
         return
@@ -699,6 +710,7 @@ export default function App({ appId }) {
         label: noteDisplayName(n.meta, n.body),
         restoring: false,
         error: '',
+        releaseAttachments,
       }
       setRecentlyDeletedNow(pending)
       deleteUndoTimer.current = setTimeout(finishDeleteUndoWindow, 6500)
@@ -720,6 +732,7 @@ export default function App({ appId }) {
           : [{ meta, body }, ...prev]
       ))
       setRecentlyDeletedNow(null)
+      pending.releaseAttachments()
       window.mobius?.signal?.('item_restored', { type: meta.type || 'note' })
     } catch (err) {
       window.mobius?.signal?.('error', { message: err?.message ?? 'restore failed', source: 'undoDelete' })
