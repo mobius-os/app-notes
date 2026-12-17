@@ -212,11 +212,11 @@ test('GC skips deletion when authoritative note enumeration fails', async () => 
 test('GC skips deletion when membership is complete but a listed note body is not cached', async () => {
   const prior = globalThis.window
   const removed = []
-  globalThis.window = { mobius: { online: false, storage: {
+  globalThis.window = { mobius: { online: true, storage: {
     async listWithStatus(prefix) {
       return prefix === 'notes'
-        ? { complete: true, source: 'cache', entries: [{ type: 'file', name: 'n1.json', path: 'notes/n1.json' }] }
-        : { complete: true, source: 'cache', entries: [{ type: 'file', name: 'live.png', path: 'attachments/live.png' }] }
+        ? { complete: true, source: 'server', entries: [{ type: 'file', name: 'n1.json', path: 'notes/n1.json' }] }
+        : { complete: true, source: 'server', entries: [{ type: 'file', name: 'live.png', path: 'attachments/live.png' }] }
     },
     async get() { return null },
     async remove(path) { removed.push(path) },
@@ -228,4 +228,164 @@ test('GC skips deletion when membership is complete but a listed note body is no
   } finally {
     globalThis.window = prior
   }
+})
+
+test('a failed legacy import still owns its image and file attachments', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  const { migrateNote } = await import('../src/lib/migrate.js')
+  h.seed('notes/old.md', '---\nid: old\nattachments: [attachments/file.pdf]\n---\n![photo](attachments/image.png)', 'text')
+  for (const name of ['file.pdf', 'image.png', 'unused.png']) h.seed('attachments/' + name, new Blob(['fixture']), 'blob')
+  h.forceDeadLetter('notes/old.json')
+  assert.equal(await migrateNote('old'), 'deferred')
+  await store.gcAttachments()
+  assert.equal(h.raw.has('attachments/file.pdf'), true)
+  assert.equal(h.raw.has('attachments/image.png'), true)
+  assert.equal(h.raw.has('attachments/unused.png'), false)
+})
+
+test('cleanup waits when a listed legacy note cannot be read', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  h.seed('notes/old.md', 'pending import', 'text')
+  h.seed('attachments/live.png', new Blob(['fixture']), 'blob')
+  h.storage.getText = async () => null
+  await store.gcAttachments()
+  assert.equal(h.raw.has('attachments/live.png'), true)
+})
+
+test('a save releasing its lease during a stale note listing cannot lose its attachment', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  const { path } = await store.putAttachment(new Blob(['first'], { type: 'image/png' }))
+  const list = h.storage.list
+  h.storage.list = async prefix => {
+    const entries = await list(prefix)
+    if (prefix === 'notes') {
+      h.seed('notes/new.json', { meta: { id: 'new', attachments: [path] }, body: '' })
+      store.releaseAttachment(path)
+    }
+    return entries
+  }
+  await store.gcAttachments()
+  assert.equal(h.raw.has(path), true)
+})
+
+test('reusing a blob during earlier removals protects it until a fresh sweep', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  const blob = new Blob(['second'], { type: 'image/png' })
+  const { path } = await store.putAttachment(blob)
+  store.releaseAttachment(path)
+  h.seed('attachments/0-first.png', blob, 'blob')
+  const list = h.storage.list
+  h.storage.list = async prefix => (await list(prefix)).sort((a, b) => a.name.localeCompare(b.name))
+  const remove = h.storage.remove
+  let reused
+  h.storage.remove = async key => {
+    if (key === 'attachments/0-first.png') reused = await store.putAttachment(blob)
+    return remove(key)
+  }
+  try {
+    await store.gcAttachments()
+    assert.equal(reused.path, path)
+    assert.equal(h.raw.has(path), true)
+  } finally { if (reused) store.releaseAttachment(reused.path) }
+  await store.gcAttachments()
+  assert.equal(h.raw.has(path), false)
+})
+
+test('a legacy file without a note id still protects its attachments, not unrelated orphans', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  h.seed('notes/junk.md', 'no frontmatter here ![photo](attachments/body.png)', 'text')
+  h.seed('notes/untitled.md', '---\ntitle: T\nattachments: [attachments/meta.pdf]\n---\nbody', 'text')
+  for (const name of ['body.png', 'meta.pdf', 'orphan.png']) h.seed('attachments/' + name, new Blob(['fixture']), 'blob')
+  assert.equal(await store.gcAttachments(), 'complete')
+  assert.equal(h.raw.has('attachments/body.png'), true)
+  assert.equal(h.raw.has('attachments/meta.pdf'), true)
+  assert.equal(h.raw.has('attachments/orphan.png'), false)
+})
+
+test('a confirmed queued import stops pinning attachments its note later dropped', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  const { migrateNote } = await import('../src/lib/migrate.js')
+  h.seed('notes/q.md', '---\nid: q\n---\n![photo](attachments/dropped.png)', 'text')
+  h.seed('attachments/dropped.png', new Blob(['fixture']), 'blob')
+  h.setOnline(false)
+  assert.equal(await migrateNote('q'), 'queued')
+  await h.drain()
+  assert.equal(await migrateNote('q'), 'already')
+  assert.equal(h.raw.has('notes/q.md'), false)
+  h.seed('notes/q.json', { meta: { id: 'q' }, body: 'photo removed' })
+  await store.gcAttachments()
+  assert.equal(h.raw.has('attachments/dropped.png'), false)
+})
+
+test('a sweep paused during the Undo window cannot delete the restored note\'s attachment', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  const { makeNoteCollection } = await import('../src/lib/collection.js')
+  const note = { meta: { id: 'undo', attachments: ['attachments/b-kept.png'] }, body: '![x](attachments/b-kept.png)' }
+  h.seed('notes/undo.json', note)
+  for (const name of ['a-orphan.png', 'b-kept.png']) h.seed('attachments/' + name, new Blob(['fixture']), 'blob')
+  const coll = makeNoteCollection()
+  await coll.list()
+  const release = store.holdNoteAttachments(note.meta, note.body)
+  await coll.remove('undo')
+  const remove = h.storage.remove
+  h.storage.remove = async (key) => {
+    if (key === 'attachments/a-orphan.png') {
+      await coll.update('undo', () => note)
+      release()
+    }
+    return remove(key)
+  }
+  await store.gcAttachments()
+  assert.equal(h.raw.has('attachments/b-kept.png'), true)
+  assert.deepEqual(h.raw.get('notes/undo.json').value, note)
+})
+
+test('an Undo hold keeps a deleted note\'s attachment only until the window closes', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  const meta = { id: 'gone', attachments: ['attachments/held.pdf'] }
+  h.seed('attachments/held.pdf', new Blob(['fixture']), 'blob')
+  const release = store.holdNoteAttachments(meta, '')
+  await store.gcAttachments()
+  assert.equal(h.raw.has('attachments/held.pdf'), true)
+  release()
+  release()
+  await store.gcAttachments()
+  assert.equal(h.raw.has('attachments/held.pdf'), false)
+})
+
+test('cleanup waits for a server listing instead of queuing deletions from last-known membership', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  h.seed('attachments/other-device.png', new Blob(['fixture']), 'blob')
+  h.storage.listWithStatus = async (prefix) => ({ entries: await h.storage.list(prefix), complete: true, source: 'cache' })
+  assert.equal(await store.gcAttachments(), 'deferred')
+  assert.equal(h.raw.has('attachments/other-device.png'), true)
+  delete h.storage.listWithStatus
+  window.mobius.online = false
+  assert.equal(await store.gcAttachments(), 'deferred')
+  assert.equal(h.overlay.size, 0, 'no blob deletion was queued')
+})
+
+test('a sweep that goes offline mid-way queues no further deletions', async () => {
+  const h = installMobius()
+  const store = await import('../src/lib/store.js')
+  for (const name of ['a.png', 'b.png']) h.seed('attachments/' + name, new Blob(['fixture']), 'blob')
+  const remove = h.storage.remove
+  h.storage.remove = async (key) => {
+    const result = await remove(key)
+    window.mobius.online = false
+    return result
+  }
+  assert.equal(await store.gcAttachments(), 'deferred')
+  assert.equal(h.raw.has('attachments/a.png'), false)
+  assert.equal(h.raw.has('attachments/b.png'), true)
+  assert.equal(h.overlay.size, 0)
 })

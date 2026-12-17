@@ -19,7 +19,15 @@
 
 const inflight = new Map() // path -> outstanding lease count
 
+// Even a lease acquired and released entirely during a sweep can make
+// the sweep's snapshot stale. Keep one counter, not a history of paths.
+let revision = 0
+export function attachmentLeaseRevision() {
+  return revision
+}
+
 export function leaseAttachment(path) {
+  revision++
   inflight.set(path, (inflight.get(path) || 0) + 1)
 }
 
@@ -31,6 +39,7 @@ export function leaseAttachment(path) {
 export function releaseAttachment(path) {
   const n = inflight.get(path)
   if (!n) return
+  revision++
   if (n <= 1) inflight.delete(path)
   else inflight.set(path, n - 1)
 }

@@ -21,9 +21,10 @@ test('deleted note does NOT resurrect from a leftover legacy .md on reload', asy
   const h = makeMockStorage()
   await withWindow(h, async () => {
     h.seed('notes/x.md', serializeNote({ id: 'x', title: 'T' }, 'body'), 'text')
-    h.seed(notePath('x'), { meta: { id: 'x', title: 'T' }, body: 'body' }, 'json')
+    // The import is still queued, so "already" keeps the .md as its fallback.
+    h.seedOverlay(notePath('x'), { meta: { id: 'x', title: 'T' }, body: 'body' }, 'json')
     assert.deepEqual(await migrateLegacyNotes(), [['x', 'already']])
-    assert.equal(h.server.has('notes/x.md'), true) // dormant .md kept by "already"
+    assert.equal(h.server.has('notes/x.md'), true)
 
     const coll = makeNoteCollection()
     await coll.remove('x')

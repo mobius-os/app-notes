@@ -7,10 +7,12 @@
 // at startup, BEFORE the first list/load, and is safe to re-run.
 //
 // Conservative order per note (never lose a note mid-migration):
-//   1. If notes/<id>.json already exists, the note is already migrated. Leave it
-//      AND any leftover .md alone — we can't prove the .json is on the server
-//      without a re-put, and a re-put of our stale local copy could clobber a
-//      newer edit from another device. The leftover .md is harmless (never read).
+//   1. If notes/<id>.json already exists, the note is already migrated. Never
+//      re-put it: a re-put of our stale local copy could clobber a newer edit
+//      from another device. Retire a leftover .md only when an online versioned
+//      read shows the server holds that .json (a plain read could be a queued
+//      local write). Until then the .md stays: notes never read it, but cleanup
+//      keeps its attachments.
 //   2. Otherwise read the legacy notes/<id>.md (getText), parse frontmatter →
 //      { meta, body }; skip anything without a valid id.
 //   3. durableWrite notes/<id>.json. The .md is deleted ONLY when that write
@@ -38,21 +40,21 @@ const idFromMd = (name) => (name.endsWith('.md') ? name.slice(0, -3) : null)
 //                the server (the queued write can still dead-letter on drain). The
 //                .md stays a dormant, harmless fallback — collection.list() ignores
 //                non-.json entries, so it never double-shows the note.
-//   'already'  — a .json already exists for this id. We do NOT touch the .md here.
-//                Removing it would require re-writing the existing .json to 'confirm'
-//                it is on the server, but durableWrite is last-write-wins with no
-//                CAS/fresh-read: a re-put of our stale local copy could clobber a
-//                newer edit landed from another device. So we leave any leftover
-//                .md in place (still harmless — never authoritative, never listed).
+//   'already'  — a .json already exists for this id. It is never re-written:
+//                durableWrite is last-write-wins, so a re-put of our stale local
+//                copy could clobber a newer edit landed from another device. The
+//                leftover .md is removed only once the server's own copy of the
+//                .json is read back (getWithVersion online); a queued import keeps
+//                it until then.
 //   'skipped'  — no readable legacy note (already gone / malformed).
 //   'deferred' — the JSON write dead-lettered (a fatal 4xx the server refused);
 //                the .md is KEPT and the next startup retries.
 // Never throws.
 //
-// The .md is removed in EXACTLY ONE place — the 'synced' branch below, the single
-// run where this function parsed that .md, wrote its content as the .json, AND the
-// server confirmed the write. It is never removed on a local get() (which overlays
-// un-synced pending writes), never on 'queued', and never by re-confirming a
+// The .md is removed in two places: the 'synced' branch below, where the server
+// confirmed the write this run made, and retireConfirmedLegacy, where the server
+// returned the .json itself. It is never removed on a local get() (which overlays
+// un-synced pending writes), never on 'queued', and never by re-putting a
 // pre-existing .json. That is the invariant: a note's .md fallback disappears only
 // once its .json is provably on the server.
 export async function migrateNote(id) {
@@ -60,8 +62,8 @@ export async function migrateNote(id) {
   try { json = await S().get(notePath(id)) } catch { json = undefined }
   if (json && json.meta && json.meta.id === id) {
     // A .json already exists for this exact id. Do not re-write it (clobber risk,
-    // see above) and do not delete the .md (we cannot prove the .json is on the
-    // server without a clobbering re-put). Any leftover .md is a dormant fallback.
+    // see above); drop the .md only if the server already holds the .json.
+    await retireConfirmedLegacy(id)
     return 'already'
   }
 
@@ -84,6 +86,18 @@ export async function migrateNote(id) {
     return 'migrated'
   }
   return 'queued' // durably outboxed but NOT server-confirmed — keep the .md
+}
+
+// An earlier queued import keeps its .md as the only durable copy. Once the
+// server returns this note's .json, the .md is redundant, and keeping it would
+// make attachment cleanup hold blobs the note has since dropped. An offline
+// versioned read carries the local overlay, so it confirms nothing.
+async function retireConfirmedLegacy(id) {
+  if (typeof S().getWithVersion !== 'function') return
+  let confirmed
+  try { confirmed = await S().getWithVersion(notePath(id)) } catch { return }
+  if (!confirmed || confirmed.offline || confirmed.value?.meta?.id !== id) return
+  try { await S().remove(legacyPath(id)) } catch {}
 }
 
 // Sweep notes/ once: migrate every legacy .md that has no .json yet. Best-effort
