@@ -1,0 +1,146 @@
+// Closed-note pin/color/lock from the grid, exercised through the WHOLE App over
+// the real platform storage runtime and a simulated server. The grid's copy of
+// a note can be older than the server's: metadata actions must apply to the
+// document read inside the conditional update, not re-send the grid's body,
+// and must not recreate a note that was deleted elsewhere.
+
+import { test, before, after } from 'node:test'
+import assert from 'node:assert'
+import { webcrypto } from 'node:crypto'
+import { existsSync, rmSync } from 'node:fs'
+import { resolve, dirname } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { notePath } from '../src/lib/note-doc.js'
+import { bundleForRender, RENDER_SHIM as SHIM } from './render-bundle.mjs'
+
+if (!globalThis.crypto || !globalThis.crypto.subtle) globalThis.crypto = webcrypto
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(HERE, '..')
+const BUNDLE = resolve(ROOT, '.tmp-grid-metadata-actions-bundle.mjs')
+
+// Like collection.test.js, the runtime comes from an explicit platform checkout.
+const FRONTEND = process.env.MOBIUS_FRONTEND || (
+  process.env.MOBIUS_FRONTEND_NODE_MODULES ? dirname(process.env.MOBIUS_FRONTEND_NODE_MODULES) : null
+)
+const RUNTIME = FRONTEND ? resolve(FRONTEND, 'public/mobius-runtime.js') : null
+const HARNESS = FRONTEND ? resolve(FRONTEND, 'src/lib/__tests__/mobiusRuntimeHarness.mjs') : null
+const HAVE_RUNTIME = !!(RUNTIME && HARNESS && existsSync(RUNTIME) && existsSync(HARNESS))
+const skip = !HAVE_RUNTIME ? 'platform runtime not present' : false
+
+const STUB = 'export default function Stub(){return null};'
+  + 'export const Icon=()=>null; export const createPortal=()=>null;'
+
+let App, shim, storage
+
+before(async () => {
+  if (!HAVE_RUNTIME) return
+  await bundleForRender({
+    entry: resolve(ROOT, 'src/app.jsx'),
+    outfile: BUNDLE,
+    stubs: [
+      { match: /(Editor|ColorPicker|EditorPanel|Grid|ConfirmModal|icons)\.jsx$/, code: STUB },
+      { match: /^(marked|dompurify|katex|codemirror|@codemirror\/|@lezer\/)/, code: STUB },
+    ],
+  })
+  shim = await import(pathToFileURL(SHIM).href)
+  App = (await import(pathToFileURL(BUNDLE).href)).default
+})
+
+after(() => {
+  try { shim?.unmount() } catch {}
+  storage?._destroy()
+  try { rmSync(BUNDLE) } catch {}
+})
+
+async function flush(n = 16) {
+  for (let i = 0; i < n; i++) { await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)) }
+}
+
+function gridEl(root = shim.tree()) {
+  const stack = [root]; const seen = new Set()
+  while (stack.length) {
+    const n = stack.pop()
+    if (n == null || typeof n !== 'object' || seen.has(n)) continue
+    seen.add(n)
+    if (Array.isArray(n)) { stack.push(...n); continue }
+    if (n.props && Array.isArray(n.props.notes) && typeof n.props.onPin === 'function') return n
+    if (n.children !== undefined) stack.push(n.children)
+  }
+  return null
+}
+
+const note = (id, body) => ({
+  meta: { id, title: id, type: 'note', color: null, pinned: false, locked: false, attachments: [], mobius_rev: 1, updated: '2026-01-01T00:00:00.000Z' },
+  body,
+})
+
+async function mountWith(seed) {
+  try { shim.unmount() } catch {}
+  storage?._destroy()
+  const listeners = new Map()
+  globalThis.window = {
+    location: { origin: 'https://mobius.test', search: '' },
+    addEventListener(type, cb) { let s = listeners.get(type); if (!s) { s = new Set(); listeners.set(type, s) } s.add(cb) },
+    removeEventListener(type, cb) { listeners.get(type)?.delete(cb) },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  }
+  globalThis.document = {
+    addEventListener() {}, removeEventListener() {}, visibilityState: 'visible',
+    querySelector() { return null },
+    createElement() { return { setAttribute() {}, set textContent(_) {}, get textContent() { return '' } } },
+    head: { appendChild() {} },
+  }
+  const { freshEnv } = await import(HARNESS)
+  const { makeStorage } = await import(RUNTIME)
+  const { server } = freshEnv()
+  for (const [id, body] of seed) server.seed(notePath(id), note(id, body))
+  const payload = Buffer.from(JSON.stringify({ scope: 'app', app_id: '1', rev: '1' })).toString('base64url')
+  storage = makeStorage({ appId: '1', getToken: async () => `header.${payload}.signature` })
+  window.mobius = {
+    storage, online: true, signal() {},
+    runtimeFeatures: { authoritativeVersionedReads: true },
+  }
+  shim.mount(() => App({ appId: '1', token: 't' }))
+  for (let i = 0; i < 20 && !gridEl(); i++) await flush()
+  assert.ok(gridEl(), 'the grid rendered the seeded notes')
+  return server
+}
+
+for (const [action, run, field, expected] of [
+  ['pin', (grid, id) => grid.props.onPin(id), 'pinned', true],
+  ['color', (grid, id) => grid.props.onColor(id, 'blue'), 'color', 'blue'],
+  ['lock', (grid, id) => grid.props.onLock(id), 'locked', true],
+]) {
+  test(`a ${action} on a stale grid card keeps the newer body from another device`, { skip }, async () => {
+    const server = await mountWith([['a', 'grid body']])
+    const path = notePath('a')
+    const newer = note('a', 'newer body from another device')
+    newer.meta.mobius_rev = 2
+    server.seed(path, newer)
+
+    await run(gridEl(), 'a')
+    await flush()
+
+    const saved = server.serverValue(path)
+    assert.equal(saved.body, 'newer body from another device', 'the stale grid body was not written back')
+    assert.equal(saved.meta[field], expected)
+    assert.equal(saved.meta.mobius_rev, 3, 'the revision advances from the document that was read')
+    const card = gridEl().props.notes.find((n) => n.meta.id === 'a')
+    assert.equal(card.body, 'newer body from another device', 'the card shows the document that was saved')
+    assert.equal(card.meta[field], expected)
+  })
+}
+
+test('a pin on a card whose note was deleted elsewhere removes the card instead of recreating the note', { skip }, async () => {
+  const server = await mountWith([['keep', 'still here'], ['gone', 'deleted elsewhere']])
+  await server.fetch(`/api/storage/apps/1/${notePath('gone')}`, { method: 'DELETE' })
+  assert.equal(server.serverHas(notePath('gone')), false)
+
+  await gridEl().props.onPin('gone')
+  await flush()
+
+  assert.equal(server.serverHas(notePath('gone')), false, 'the deleted note was not recreated')
+  assert.equal(await storage.pendingCount(), 0, 'nothing was queued to recreate it later')
+  assert.deepEqual(gridEl().props.notes.map((n) => n.meta.id), ['keep'], 'only the stale card left the grid')
+})

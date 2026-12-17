@@ -249,14 +249,29 @@ export function makeNoteCollection() {
     return { meta: doc.meta, body: doc.body ?? '', storagePath: path }
   }
 
-  // A last-write-wins update serialized per note. `fn(prev)` receives the newest
-  // readable value (including the runtime's queued-write overlay), falling back
-  // to the last value this session saw when a read is temporarily unavailable.
+  // A connection that drops during the version read rejects it. Once the
+  // runtime reports the device offline, its offline view carries the cached
+  // server version, so the queued write stays conditional. A failure while
+  // still online has no safe basis and propagates.
+  async function readVersioned(path) {
+    try {
+      return await S().getWithVersion(path)
+    } catch (error) {
+      if (window.mobius?.online !== false) throw error
+      return S().getWithVersion(path)
+    }
+  }
+
+  // A last-write-wins update serialized per note. `fn(prev)` (sync or async)
+  // receives the newest readable value (including the runtime's queued-write
+  // overlay), falling back to the last value this session saw when a read is
+  // temporarily unavailable, or null when an online read found no document.
   // The produced document is written verbatim; no second merge layer or conflict
-  // state machine sits on top of the platform. Returns the durableWrite result
-  // ({ durability: 'synced'|'queued', ... }); rejects DurableWriteError when the
-  // server dead-letters the write (the UI surfaces it; the edit is NOT marked
-  // saved).
+  // state machine sits on top of the platform. `fn` returns null to write
+  // nothing, resolving { result: null, value: null }. Otherwise returns the
+  // durableWrite result ({ durability: 'synced'|'queued', ... }); rejects
+  // DurableWriteError when the server dead-letters the write (the UI surfaces
+  // it; the edit is NOT marked saved).
   function update(id, fn) {
     const path = primaryPath(id)
     return withChain(path, async () => {
@@ -266,8 +281,8 @@ export function makeNoteCollection() {
       let conditional = false
       try {
         if (typeof S().getWithVersion === 'function') {
-          const loaded = await S().getWithVersion(path)
-          current = loaded.value ?? remembered
+          const loaded = await readVersioned(path)
+          current = loaded.value ?? (loaded.offline === true ? remembered : null)
           version = loaded.version
           // An older runtime can perform CAS but cannot report a delayed
           // reconnect conflict back to the app. Use conditional writes only
@@ -278,8 +293,13 @@ export function makeNoteCollection() {
         } else {
           current = (await S().get(path)) ?? remembered
         }
-      } catch {}
-      const mine = fn(current ? { meta: current.meta, body: current.body } : null)
+      } catch (error) {
+        // A failed version read must not downgrade a conditional save to
+        // an unconditional overwrite.
+        if (supportsConflictRecovery) throw error
+      }
+      const mine = await fn(current ? { meta: current.meta, body: current.body } : null)
+      if (mine == null) return { result: null, value: null }
       // durableWrite resolves DURABLE (synced/queued) or REJECTS DurableWriteError
       // on a dead-letter; we let the rejection propagate so the caller surfaces it
       // (no false "saved"). The remembered value advances only after durability.
