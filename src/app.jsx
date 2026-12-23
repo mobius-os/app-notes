@@ -61,6 +61,14 @@ const IDLE_DOCUMENT_PATH = idleDocumentPath(
   HAS_RUNTIME_DOC ? window.mobius.runtimeFeatures : null,
 )
 
+// The metadata of a note's next revision. Organising a note (pin, color, lock, folder)
+// is not editing it, so only new writing moves it up the wall.
+const nextMeta = (prev, next) => {
+  const meta = bumpRev(next.meta)
+  if (prev?.meta.updated && sameWriting(prev, next)) meta.updated = prev.meta.updated
+  return meta
+}
+
 // Wide enough to keep the folder tree beside the open page.
 const WIDE = 820
 
@@ -567,13 +575,12 @@ export default function App({ appId }) {
 
   // Persist a note's full document ({ meta, body }). EXACTLY ONE writer touches a
   // given note path: the OPEN editor note writes through its live useDocument
-  // hook (liveDoc.update — the literal per-note document); every other note (grid
-  // pin/color/delete on a closed note, a draft's first save) writes through the
-  // collection's serialized conditional update. The
-  // routing is exclusive — the editor overlay owns the open note, so the grid
-  // never acts on that same note — and the two writers can never target the same path
-  // concurrently. Both serialize writes per path and resolve DURABLE
-  // (synced/queued) or REJECT
+  // hook (liveDoc.update — the literal per-note document); every other note writes
+  // through the collection's serialized conditional writes (here, or changeNote for a
+  // change made on its card). The routing is exclusive — the editor overlay owns the
+  // open note, so the grid never acts on that same note — and the two writers can
+  // never target the same path concurrently. Both serialize writes per path and
+  // resolve DURABLE (synced/queued) or REJECT
   // DurableWriteError on a server refusal. We optimistically upsert the in-memory
   // note, then on a rejection keep the edit and surface an error so it is never
   // lost AND never falsely reported saved.
@@ -610,10 +617,8 @@ export default function App({ appId }) {
       // buffer is preserved and the user can retry) and surface a visible error.
       // (An OFFLINE write does NOT land here — it resolves 'queued', durable
       // success.) We RE-THROW so callers learn the save failed: the editor's back
-      // button must stay open (not close as if saved), and a closed-note grid
-      // action must not report success. The saveError we set here drives the
-      // visible 'Save failed' banner — in the editor (status) and, when no editor
-      // is open, the grid-level banner. Same honest surfacing on both paths.
+      // button must stay open (not close as if saved). The saveError we set here
+      // drives the visible 'Save failed' status.
       window.mobius?.signal?.('error', { message: err?.message ?? 'save failed', source: 'writeNote' })
       setSaveError({ id, message: 'Could not save — your edit is kept. Retrying when possible.' })
       setFailedSaveIds((s) => (s.has(id) ? s : new Set(s).add(id)))
@@ -651,23 +656,43 @@ export default function App({ appId }) {
     // inventing a revision that was never accepted by storage.
     const stamped = retryingFailedWrite
       ? { ...meta, updated: new Date().toISOString() }
-      : bumpRev(meta)
-    // Organising a note (pin, color, lock, folder) is not editing it.
-    if (prev?.meta.updated && !retryingFailedWrite && sameWriting(prev, { meta, body })) {
-      stamped.updated = prev.meta.updated
-    }
+      : nextMeta(prev, { meta, body })
     await writeNote(stamped, body, { precomputedHash: nextHash })
   }, [writeNote, setDraftNow])
 
   // Change a note from outside its editor (card tools, a ticked checkbox, a drop in
   // the tree). The open note's own toolbar saves through the editor instead, which
-  // holds the unsaved text.
+  // holds the unsaved text. The card may be older than the stored note, so only the
+  // change itself is applied to the note read at save time. A refused change is taken
+  // back: the card always shows what is stored.
   const changeNote = useCallback(async (id, change) => {
-    const n = await ensureAuthoritative(id)
-    if (!n) return
-    const { body = n.body, ...meta } = change(n)
-    await persist({ ...n.meta, ...meta }, body)
-  }, [ensureAuthoritative, persist])
+    const shown = await ensureAuthoritative(id)
+    if (!shown) return
+    const { body: newBody, ...patch } = change(shown)
+    const what = Object.keys(patch).join() // which kind of change an error is about
+    const changed = (n) => ({ meta: { ...n.meta, ...patch }, body: newBody ?? n.body })
+    const next = { ...shown, ...changed(shown) }
+    if (await contentHash(next.meta, next.body) === await contentHash(shown.meta, shown.body)) return
+    // Settle the card, unless a later change to it is already showing.
+    const settle = (note) => setNotesNow((prev) => prev.flatMap((n) => (n.meta !== next.meta ? [n] : note ? [note] : [])))
+    upsert(next.meta, next.body)
+    try {
+      const saved = await collection.change(id, async (stored) => {
+        if (newBody != null && stored.body !== shown.body) throw new Error('the note was edited elsewhere')
+        const { meta, body } = changed(stored)
+        const stamped = nextMeta(stored, { meta, body })
+        return { meta: { ...stamped, content_hash: await contentHash(stamped, body) }, body }
+      })
+      settle(saved && { ...next, ...saved.value }) // null: deleted elsewhere, so the card goes too
+      setSaveError((e) => (e && e.id === id && e.what === what ? null : e))
+      if (saved) window.mobius?.signal?.('item_updated', { type: next.meta.type || 'note', durability: saved.result?.durability })
+    } catch (err) {
+      window.mobius?.signal?.('error', { message: err?.message ?? 'save failed', source: 'changeNote' })
+      settle((await collection.load(id).catch(() => null)) || shown)
+      setSaveError({ id, what, message: 'Could not save that change. Try again.' })
+      throw err
+    }
+  }, [collection, ensureAuthoritative, setNotesNow, upsert])
   const quietly = (promise) => { promise.catch(() => {}) } // saveError surfaces via the banner
   const togglePin = useCallback((id) => quietly(changeNote(id, (n) => ({ pinned: !n.meta.pinned }))), [changeNote])
   const setColor = useCallback((id, color) => quietly(changeNote(id, () => ({ color }))), [changeNote])
@@ -942,11 +967,8 @@ export default function App({ appId }) {
         onQuery={setQuery}
         onCreate={newNoteHere}
       />
-      {/* Closed-note save failure (a grid pin/color, or a back-out after a refused
-          save) has no editor to show a status banner — surface it here so a
-          dead-lettered write is never silently lost. The edit is kept in memory;
-          re-opening the note lets the user retry. Mirrors the editor's honest
-          'Save failed' status; the open note shows its own. */}
+      {/* A change made outside the open editor (a card's tools, a folder, a delete)
+          that was refused has no editor status to show it, so it is reported here. */}
       {saveError && saveError.id !== editing?.meta.id && (
         <div className="nt-save-err" role="alert" aria-live="assertive">
           <span className="nt-save-err-msg">{saveError.message}</span>

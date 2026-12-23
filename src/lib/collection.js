@@ -1,8 +1,8 @@
 // Per-note document collection over window.mobius.storage — the storage glue
 // that replaces the old shadow-outbox + seq-CAS promote (local.js) and the
 // reconcile driver (reconciler.js + sync.js). Each note is a JSON document at
-// notes/<id>.json; this module serializes last-write-wins updates per path for
-// the unbounded, dynamic set of notes that cannot each own a React hook.
+// notes/<id>.json; this module serializes writes per path for the unbounded,
+// dynamic set of notes that cannot each own a React hook.
 //
 // Durability comes from the runtime now: storage.durableWrite resolves with
 // durability 'synced' | 'queued' (queued = durably enqueued in the offline
@@ -11,8 +11,8 @@
 // pass — the runtime's per-path serialized writer is the single canonical-write
 // path, and a queued offline write drains itself on reconnect.
 //
-// `bases` retains the last value seen for each note as an offline/error fallback
-// for updater callbacks. It is bookkeeping only; it is not a merge ancestor.
+// `bases` retains the last value seen for each note as an offline fallback for
+// updater callbacks. It is bookkeeping only; it is not a merge ancestor.
 
 import { notePath, legacyPath } from './note-doc.js'
 import { isLegacyImportConflict } from './migrate.js'
@@ -253,44 +253,73 @@ export function makeNoteCollection() {
     return { meta: doc.meta, body: doc.body ?? '', storagePath: path }
   }
 
-  // A last-write-wins update serialized per note. `fn(prev)` receives the newest
-  // readable value (including the runtime's queued-write overlay), falling back
-  // to the last value this session saw when a read is temporarily unavailable.
-  // The produced document is written verbatim; no second merge layer or conflict
-  // state machine sits on top of the platform. Returns the durableWrite result
-  // ({ durability: 'synced'|'queued', ... }); rejects DurableWriteError when the
-  // server dead-letters the write (the UI surfaces it; the edit is NOT marked
-  // saved).
+  // The document as it is now, plus what makes a write to it conditional.
+  // An older runtime can perform CAS but cannot report a delayed reconnect conflict
+  // back to the app, so it keeps the former last-write-wins behavior, including its
+  // fallback to the last value this session saw. Otherwise a failed read is an error:
+  // without the server's version there is no safe write.
+  async function readCurrent(id, path) {
+    const remembered = bases.get(id) ?? null
+    if (!supportsConflictRecovery) {
+      try { return { current: (await S().get(path)) ?? remembered } } catch { return { current: remembered } }
+    }
+    let loaded
+    try {
+      loaded = await S().getWithVersion(path)
+    } catch (error) {
+      // The connection dropped during the read. The runtime's offline view carries
+      // the cached server version, so the queued write stays conditional.
+      if (window.mobius?.online !== false) throw error
+      loaded = await S().getWithVersion(path)
+    }
+    return {
+      current: loaded.value ?? (loaded.offline ? remembered : null),
+      version: loaded.version,
+      offline: loaded.offline === true,
+      conditional: true,
+    }
+  }
+
+  // An online read skips this device's own unsent write, and saving on top of that read
+  // would replace it. So that write goes first; if it can't, the change is refused.
+  async function readSettled(id, path) {
+    for (let sent = false; ; sent = true) {
+      const read = await readCurrent(id, path)
+      if (!read.conditional || read.offline) return read
+      if (JSON.stringify(await S().get(path)) === JSON.stringify(read.current)) return read
+      if (sent) throw new Error('an earlier change to this note is still syncing')
+      await S()._drain?.() // on its own, the runtime waits for a wake-up or another write
+    }
+  }
+
+  // Resolves with the durableWrite result ({ durability: 'synced'|'queued', ... }) and
+  // the document that was written; rejects DurableWriteError when the server
+  // dead-letters the write (the UI surfaces it; the edit is NOT marked saved).
+  async function save(id, path, value, condition) {
+    const result = await writeJson(path, value, condition)
+    bases.set(id, value)
+    rememberPath(id, path)
+    return { result, value }
+  }
+
+  // Write a whole document, creating it if needed. Serialized per note; the last
+  // write wins.
   function update(id, fn) {
     const path = primaryPath(id)
     return withChain(path, async () => {
-      const remembered = bases.get(id) ?? null
-      let current = remembered
-      let version
-      let conditional = false
-      try {
-        if (typeof S().getWithVersion === 'function') {
-          const loaded = await S().getWithVersion(path)
-          current = loaded.value ?? remembered
-          version = loaded.version
-          // An older runtime can perform CAS but cannot report a delayed
-          // reconnect conflict back to the app. Use conditional writes only
-          // when the matching recovery event exists; otherwise preserve the
-          // former explicit LWW compatibility behavior rather than losing an
-          // offline edit silently during a rolling platform update.
-          conditional = supportsConflictRecovery
-        } else {
-          current = (await S().get(path)) ?? remembered
-        }
-      } catch {}
-      const mine = fn(current ? { meta: current.meta, body: current.body } : null)
-      // durableWrite resolves DURABLE (synced/queued) or REJECTS DurableWriteError
-      // on a dead-letter; we let the rejection propagate so the caller surfaces it
-      // (no false "saved"). The remembered value advances only after durability.
-      const result = await writeJson(path, mine, { version, conditional })
-      bases.set(id, mine)
-      rememberPath(id, path)
-      return { result, value: mine }
+      const { current, ...condition } = await readCurrent(id, path)
+      return save(id, path, fn(current), condition)
+    })
+  }
+
+  // Change part of a note that already exists. `fn` gets the document as it is now
+  // and may be async. Resolves null, writing nothing, when the note is gone.
+  function change(id, fn) {
+    const path = primaryPath(id)
+    return withChain(path, async () => {
+      const { current, ...condition } = await readSettled(id, path)
+      if (!current) return null
+      return save(id, path, await fn({ meta: current.meta, body: current.body ?? '' }), condition)
     })
   }
 
@@ -329,5 +358,5 @@ export function makeNoteCollection() {
     })
   }
 
-  return { list, load, update, remove, notePath, destroy: detachConflict }
+  return { list, load, update, change, remove, notePath, destroy: detachConflict }
 }
