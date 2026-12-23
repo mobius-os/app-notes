@@ -1,38 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert'
 import { webcrypto } from 'node:crypto'
-import { noteAttachmentRefs, referencedAttachments, strandedImageRefs, bodyAttachmentRefs } from '../src/lib/attachments.js'
+import { strandedImageRefs, bodyAttachmentRefs } from '../src/lib/attachments.js'
+import { gcAttachments } from '../src/lib/store.js'
 import { installMobius } from './mobius-storage-mock.mjs'
 if (!globalThis.crypto) globalThis.crypto = webcrypto
-
-test('noteAttachmentRefs gathers body image + file links and meta.attachments', () => {
-  const meta = { attachments: ['attachments/aaa.pdf'] }
-  const body = '![pic](attachments/bbb.png)\n[doc](attachments/ccc.pdf)\n[ext](https://x.test/y)'
-  const refs = noteAttachmentRefs(meta, body)
-  assert.deepEqual([...refs].sort(), ['attachments/aaa.pdf', 'attachments/bbb.png', 'attachments/ccc.pdf'])
-  assert.ok(!refs.has('https://x.test/y'))
-})
-
-test('referencedAttachments unions refs across all live notes (shared/dedup blobs survive)', () => {
-  const notes = [
-    { meta: {}, body: '![a](attachments/shared.png)' },
-    { meta: { attachments: ['attachments/shared.png'] }, body: '![b](attachments/only2.png)' },
-  ]
-  const refs = referencedAttachments(notes)
-  assert.deepEqual([...refs].sort(), ['attachments/only2.png', 'attachments/shared.png'])
-})
-
-test('an attachment dropped from a body is no longer referenced (becomes GC-eligible)', () => {
-  const before = referencedAttachments([{ meta: {}, body: '![x](attachments/x.png)' }])
-  assert.ok(before.has('attachments/x.png'))
-  const after = referencedAttachments([{ meta: {}, body: 'image removed' }])
-  assert.ok(!after.has('attachments/x.png'))
-})
 
 test('bodyAttachmentRefs returns ONLY the body-embedded refs (no meta) for the editor union', () => {
   const body = '![one](attachments/one.png)\nx\n![two](attachments/two.jpeg)\n[doc](attachments/d.pdf)'
   assert.deepEqual(bodyAttachmentRefs(body).sort(),
     ['attachments/d.pdf', 'attachments/one.png', 'attachments/two.jpeg'])
+  assert.deepEqual(bodyAttachmentRefs('![x](attachments/x.png) ![x](attachments/x.png) [y](https://x.test/y)'), ['attachments/x.png'])
   assert.deepEqual(bodyAttachmentRefs(''), [])
 })
 
@@ -83,9 +61,6 @@ test('two interleaved image attaches: the later LWW document retains both refs',
   // Both survive in meta.attachments.
   assert.ok(value.meta.attachments.includes(IMG1), 'first image ref survives in meta.attachments')
   assert.ok(value.meta.attachments.includes(IMG2), 'second image ref survives in meta.attachments')
-  // Neither blob is GC-eligible.
-  const referenced = referencedAttachments([value])
-  assert.ok(referenced.has(IMG1) && referenced.has(IMG2), 'both blobs stay referenced (not GC-eligible)')
 })
 
 // BUG #1, the harder case: a STALE-SNAPSHOT autosave races in AFTER attach #2.
@@ -135,97 +110,112 @@ test('a stranded-image note survives an ordinary LWW rewrite (blob stays referen
   )
   const writtenNote = mine
 
-  // The merged note is what the runtime writes canonical. gcAttachments builds
-  // the referenced set from this canonical note alone — so its meta.attachments
-  // must still carry the blob.
   assert.deepEqual(strandedImageRefs(writtenNote.meta, writtenNote.body), [STRANDED],
     'the image is still stranded (in meta, not body) after the rewrite')
 
-  const referenced = referencedAttachments([writtenNote])
-  assert.ok(referenced.has(STRANDED),
-    'GC must see the stranded image as referenced by the merged canonical note')
 })
 
-// BUG #1, the GC race (store-level): putAttachment creates the blob, but the NOTE
-// that references it is written by a SEPARATE, later await (the editor's onSave →
-// writeNote upsert). In the window between the two, the blob exists yet NO note
-// references it — listNotes() can't see it and the open-editor body pin can't
-// either. A debounced GC firing right then would delete the brand-new blob (the
-// multi-image broken-link symptom). putAttachment now LEASES the path as in-flight
-// (GC-pinned) before the blob hits disk; gcAttachments treats every in-flight path
-// as referenced; the caller releases the lease only after a note durably refs it.
-test('a just-attached blob with NO referencing note yet survives a GC sweep (in-flight lease)', async () => {
-  installMobius()
-  // Fresh import each test so the module-level in-flight Map starts empty and the
-  // mock storage just installed is the one putAttachment/gcAttachments bind to.
-  const store = await import('../src/lib/store.js?gc-race-1')
-  const blob = Object.assign(new Blob(['hello-image-bytes'], { type: 'image/png' }), { name: 'pic.png' })
-  const res = await store.putAttachment(blob)
-  // The blob is on disk. NO note exists that references it (we never wrote one).
-  // Pre-fix, gcAttachments would free it here. The in-flight lease must save it.
-  await store.gcAttachments()
-  const after = await window.mobius.storage.list('attachments')
-  assert.ok(after.some((e) => e.path === res.path),
-    'the leased, not-yet-referenced blob is NOT GC-eligible while in flight')
+const LONG_AGO = '2026-01-01T00:00:00.000Z'
+const A = 'attachments/aaa.png'
+const B = 'attachments/bbb.png'
+const never = new AbortController().signal
 
-  // Once released AND still unreferenced by any note, it becomes GC-eligible.
-  store.releaseAttachment(res.path)
-  await store.gcAttachments()
-  const after2 = await window.mobius.storage.list('attachments')
-  assert.ok(!after2.some((e) => e.path === res.path),
-    'after release with no referencing note, the orphan blob is reclaimed (no permanent leak)')
+function setup() {
+  const h = installMobius()
+  window.mobius.runtimeFeatures = { authoritativeVersionedReads: true }
+  h.blob = (path, modifiedAt = LONG_AGO) => h.seed(path, new Blob([path]), 'blob', modifiedAt)
+  h.note = (id, body, meta = {}) => h.seed(`notes/${id}.json`, { meta: { id, ...meta }, body })
+  h.left = () => [...h.server.keys()].filter((path) => path.startsWith('attachments/')).sort()
+  return h
+}
+
+test('cleanup deletes only attachments that no note mentions', async () => {
+  const h = setup()
+  h.blob(A); h.blob(B); h.blob('attachments/ccc.png'); h.blob('attachments/ddd.pdf')
+  h.note('embeds', `![a](${A})`)
+  h.note('record', 'no embed', { attachments: [B] })
+  h.note('html', '<img src="attachments/ccc.png">')
+  await gcAttachments(never)
+  assert.deepEqual(h.left(), [A, B, 'attachments/ccc.png'])
 })
 
-test('a released in-flight blob that a note now references is kept (release does not over-free)', async () => {
-  const harness = installMobius()
-  const store = await import('../src/lib/store.js?gc-race-2')
-  const blob = Object.assign(new Blob(['second-image'], { type: 'image/png' }), { name: 'pic2.png' })
-  const res = await store.putAttachment(blob)
-  // Simulate the editor's onSave landing: a note now durably references the path.
-  harness.seed('notes/n1.json', { meta: { id: 'n1', attachments: [res.path] }, body: `![a](${res.path})` })
-  store.releaseAttachment(res.path) // editor releases after the successful save
-  await store.gcAttachments()
-  const after = await window.mobius.storage.list('attachments')
-  assert.ok(after.some((e) => e.path === res.path),
-    'a blob a note references stays after the lease is released')
+test('cleanup leaves a recent or undated attachment alone', async () => {
+  const h = setup()
+  h.blob(A, new Date(Date.now() - 60_000).toISOString())
+  h.blob(B, 'unknown')
+  await gcAttachments(never)
+  assert.deepEqual(h.left(), [A, B])
 })
 
-test('GC skips deletion when authoritative note enumeration fails', async () => {
-  const harness = installMobius()
-  const store = await import('../src/lib/store.js?gc-fail-closed')
-  const path = 'attachments/live.png'
-  harness.seed('notes/n1.json', { meta: { id: 'n1', attachments: [path] }, body: '' })
-  harness.seed(path, new Blob(['live']), 'blob')
+test('cleanup counts every old Markdown original, imported or not', async () => {
+  const h = setup()
+  h.blob(A); h.blob(B)
+  h.seed('notes/x.md', `![a](${A})`, 'text')
+  h.note('x', 'a different note under the same file name', { id: 'other' })
+  await gcAttachments(never)
+  assert.deepEqual(h.left(), [A])
+})
 
-  const originalList = window.mobius.storage.list
-  window.mobius.storage.list = async (prefix) => {
-    if (prefix === 'notes') throw new Error('notes unavailable')
-    return originalList(prefix)
+test('cleanup reads a note whose text was not in the listing', async () => {
+  const h = setup()
+  h.blob(A); h.blob(B)
+  h.note('large', `![a](${A})`)
+  const { listWithStatus } = h.storage
+  h.storage.listWithStatus = async (...args) => {
+    const listing = await listWithStatus(...args)
+    for (const entry of listing.entries) delete entry.content
+    return listing
   }
-
-  await store.gcAttachments()
-
-  const after = await originalList('attachments')
-  assert.ok(after.some((e) => e.path === path), 'GC failed closed and kept the referenced blob')
+  await gcAttachments(never)
+  assert.deepEqual(h.left(), [A])
 })
 
-test('GC skips deletion when membership is complete but a listed note body is not cached', async () => {
-  const prior = globalThis.window
-  const removed = []
-  globalThis.window = { mobius: { online: false, storage: {
-    async listWithStatus(prefix) {
-      return prefix === 'notes'
-        ? { complete: true, source: 'cache', entries: [{ type: 'file', name: 'n1.json', path: 'notes/n1.json' }] }
-        : { complete: true, source: 'cache', entries: [{ type: 'file', name: 'live.png', path: 'attachments/live.png' }] }
-    },
-    async get() { return null },
-    async remove(path) { removed.push(path) },
-  } } }
-  try {
-    const store = await import('../src/lib/store.js?gc-missing-body')
-    await store.gcAttachments()
+for (const [doubt, arrange] of [
+  ['a change is waiting to sync', (h) => { h.storage.pendingCount = async () => 1 }],
+  ['the runtime cannot confirm reads', () => { window.mobius.runtimeFeatures = {} }],
+  ['the listing is this device’s own copy', (h) => h.setOnline(false)],
+  ['the notes cannot be listed', (h) => {
+    const { listWithStatus } = h.storage
+    h.storage.listWithStatus = async (prefix, options) => {
+      if (prefix === 'notes') throw new Error('notes unavailable')
+      return listWithStatus(prefix, options)
+    }
+  }],
+  ['a note is only readable offline', (h) => {
+    h.seed('notes/kept.md', 'text', 'text')
+    h.storage.getWithVersion = async () => ({ value: 'an older copy', version: null, offline: true })
+  }],
+  ['one note cannot be read', (h) => {
+    h.seed('notes/broken.md', '', 'text')
+    h.storage.getWithVersion = async () => ({ value: null, version: null })
+  }],
+]) {
+  test(`cleanup deletes nothing when ${doubt}`, async () => {
+    const h = setup()
+    h.blob(A)
+    arrange(h)
+    const removed = []
+    h.storage.remove = async (path) => { removed.push(path) }
+    await gcAttachments(never).catch(() => {})
     assert.deepEqual(removed, [])
-  } finally {
-    globalThis.window = prior
-  }
+  })
+}
+
+test('cleanup stops at the first change', async () => {
+  const h = setup()
+  h.blob(A); h.blob(B)
+  const changes = new AbortController()
+  const { remove } = h.storage
+  h.storage.remove = async (path) => { changes.abort(); return remove(path) }
+  await gcAttachments(changes.signal)
+  assert.deepEqual(h.left(), [B])
+})
+
+test('cleanup stops when a deletion could not be sent', async () => {
+  const h = setup()
+  h.blob(A); h.blob(B)
+  const asked = []
+  h.storage.remove = async (path) => { asked.push(path); return { queued: true } }
+  await gcAttachments(never)
+  assert.deepEqual(asked, [A])
 })

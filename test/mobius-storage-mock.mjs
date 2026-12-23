@@ -19,6 +19,8 @@
 //     fatal 4xx the server refuses — nothing is persisted).
 //   - remove(path) -> { synced } | { queued }; read-your-writes hides it at once
 //   - list(prefix) -> [{ name, path, type }] of the immediate children
+//   - listWithStatus(prefix,{includeContent}) -> those entries with modified_at and
+//     inline JSON content, plus whether they came from the server
 //   - onDeadLetter(cb) -> fires when an offline-QUEUED write is later refused on
 //     drain (drain() below moves overlays to the server, or dead-letters a forced
 //     path and drops its overlay)
@@ -197,6 +199,15 @@ export function makeMockStorage() {
       }
       return [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : 1))
     },
+    async listWithStatus(prefix, { includeContent = false } = {}) {
+      const entries = (await storage.list(prefix)).map((entry) => {
+        const rec = effective(entry.path)
+        if (!rec) return entry
+        const listed = { ...entry, modified_at: rec.modifiedAt ?? new Date().toISOString() }
+        return includeContent && rec.kind === 'json' ? { ...listed, content: rec.value } : listed
+      })
+      return { entries, complete: true, source: online ? 'server' : 'cache' }
+    },
     subscribe(path, cb) {
       let set = subs.get(path)
       if (!set) { set = new Set(); subs.set(path, set) }
@@ -216,7 +227,7 @@ export function makeMockStorage() {
     forceDeadLetter(path, status = 413) { forced.set(path, { status }) },
     // Seed the SERVER canonical store directly (a pre-existing, server-confirmed
     // value). Tests that want a local-only overlay seed via seedOverlay/offline.
-    seed(path, value, kind = 'json') { server.set(path, { kind, value }) },
+    seed(path, value, kind = 'json', modifiedAt) { server.set(path, { kind, value, modifiedAt }) },
     // Seed a LOCAL overlay (a queued offline write not on the server).
     seedOverlay(path, value, kind = 'json') { overlay.set(path, { kind, value }) },
     // Drain the offline outbox: promote each queued overlay to the server, EXCEPT

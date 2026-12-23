@@ -75,7 +75,8 @@ async function writeJson(path, value, { version, conditional = false } = {}) {
 // The imperative note-document store. All methods are async; an update that the
 // server refuses rejects with the runtime's DurableWriteError so the UI never
 // reports a false save.
-export function makeNoteCollection() {
+// `onWrite` is called before anything is written, including a recovered edit.
+export function makeNoteCollection({ onWrite = () => {} } = {}) {
   const withChain = makeChains()
   const recoveriesInFlight = new Map()
   // bases[id] = the last document loaded or durably written in this session.
@@ -129,6 +130,7 @@ export function makeNoteCollection() {
         // A refused legacy import is already resolved: the existing note won
         // and migrateNote kept the .md. Copying it would duplicate the note.
         if (isLegacyImportConflict(conflict)) return true
+        onWrite() // a conflict left from an earlier session is replayed here at start, too
         const key = String(conflict.writeId)
         if (recoveriesInFlight.has(key)) return recoveriesInFlight.get(key)
         const task = (async () => {
@@ -305,6 +307,7 @@ export function makeNoteCollection() {
   // Write a whole document, creating it if needed. Serialized per note; the last
   // write wins.
   function update(id, fn) {
+    onWrite()
     const path = primaryPath(id)
     return withChain(path, async () => {
       const { current, ...condition } = await readCurrent(id, path)
@@ -315,6 +318,7 @@ export function makeNoteCollection() {
   // Change part of a note that already exists. `fn` gets the document as it is now
   // and may be async. Resolves null, writing nothing, when the note is gone.
   function change(id, fn) {
+    onWrite()
     const path = primaryPath(id)
     return withChain(path, async () => {
       const { current, ...condition } = await readSettled(id, path)
@@ -327,6 +331,7 @@ export function makeNoteCollection() {
   // offline (read-your-writes hides it immediately) and drains it on reconnect.
   // Drop the local base so a re-created note with the same id starts fresh.
   function remove(id) {
+    onWrite()
     return withChain(`remove:${id}`, async () => {
       const remembered = knownPaths(id)
       const candidates = new Set([notePath(id), ...remembered])

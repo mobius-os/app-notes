@@ -46,28 +46,12 @@ export function fileChipMarkdown(name, sha, ext) {
   return `[${name}](${attachmentPath(sha, ext)})`
 }
 
-// Every attachment path one note references: `meta.attachments` plus any
-// `](attachments/…)` link/embed target in its body. Used by the GC sweep to
-// decide which content-addressed blobs are still reachable.
+// The attachment paths a BODY embeds (its `](attachments/…)` link/embed targets). The
+// editor unions these into every write's meta.attachments, so a per-write record can
+// never drop a ref the body still shows (a write carrying an older attachments set).
 const BODY_ATTACHMENT_REF = /\]\((attachments\/[^)\s]+)\)/g
-export function noteAttachmentRefs(meta = {}, body = '') {
-  const refs = new Set()
-  if (Array.isArray(meta.attachments)) {
-    for (const p of meta.attachments) if (typeof p === 'string' && p.startsWith('attachments/')) refs.add(p)
-  }
-  let m
-  BODY_ATTACHMENT_REF.lastIndex = 0
-  while ((m = BODY_ATTACHMENT_REF.exec(String(body || '')))) refs.add(m[1])
-  return refs
-}
-
-// Just the attachment paths a BODY embeds (the `](attachments/…)` link/embed
-// targets), ignoring meta.attachments. The editor unions these into every write
-// so a per-write meta.attachments can never drop a ref the body still shows — the
-// root of the multi-image broken-link bug (a stale-snapshot write that carried an
-// older attachments set would orphan a just-inserted image's blob).
 export function bodyAttachmentRefs(body = '') {
-  return [...noteAttachmentRefs({}, body)]
+  return [...new Set([...String(body || '').matchAll(BODY_ATTACHMENT_REF)].map((m) => m[1]))]
 }
 
 // Image attachments the note still owns (meta.attachments) but whose markdown
@@ -79,19 +63,7 @@ export function bodyAttachmentRefs(body = '') {
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif)$/i
 export function strandedImageRefs(meta = {}, body = '') {
   if (!Array.isArray(meta.attachments)) return []
-  const bodyRefs = noteAttachmentRefs({}, body)
+  const bodyRefs = bodyAttachmentRefs(body)
   return meta.attachments.filter((p) =>
-    typeof p === 'string' && p.startsWith('attachments/') && IMAGE_EXT.test(p) && !bodyRefs.has(p))
-}
-
-// The set of attachment paths reachable from ANY live note. Blobs are
-// content-addressed and dedup'd, so a path may be shared across notes — the GC
-// sweep must keep a blob alive while even one note still references it.
-export function referencedAttachments(notes = []) {
-  const refs = new Set()
-  for (const n of notes) {
-    if (!n) continue
-    for (const p of noteAttachmentRefs(n.meta || {}, n.body || '')) refs.add(p)
-  }
-  return refs
+    typeof p === 'string' && p.startsWith('attachments/') && IMAGE_EXT.test(p) && !bodyRefs.includes(p))
 }

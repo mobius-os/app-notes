@@ -44,6 +44,12 @@ before(async () => {
     ],
   })
   shim = await import(pathToFileURL(SHIM).href)
+  // The app binds its open-note hook on import; this one writes like the runtime's.
+  const useDocument = (path) => ({
+    value: null, status: 'ready', lastError: null,
+    update: (fn) => storage.durableWrite(path, fn(null), { kind: 'json' }),
+  })
+  globalThis.window = { mobius: { createUseDocument: () => useDocument, runtimeFeatures: { idleDocument: true } } }
   App = (await import(pathToFileURL(BUNDLE).href)).default
 })
 
@@ -87,7 +93,7 @@ const note = (id, body) => ({
   body,
 })
 
-async function mountWith(seed) {
+async function mountWith(seed, prepare = () => {}) {
   try { shim.unmount() } catch {}
   storage?._destroy()
   const listeners = new Map()
@@ -107,6 +113,7 @@ async function mountWith(seed) {
   const { makeStorage } = await import(RUNTIME)
   const { server } = freshEnv()
   for (const [id, body] of seed) server.seed(notePath(id), note(id, body))
+  prepare(server)
   const payload = Buffer.from(JSON.stringify({ scope: 'app', app_id: '1', rev: '1' })).toString('base64url')
   storage = makeStorage({
     appId: '1',
@@ -226,3 +233,58 @@ test('ticking an item on a stale card never overwrites newer text', { skip }, as
   await until(() => server.serverValue(path).body.startsWith('- [x]'), 'the tick is saved')
   assert.notEqual(server.serverValue(path).meta.updated, note('a').meta.updated, 'a tick is an edit')
 })
+
+const changes = {
+  'a change on a card': () => gridEl().props.onPin('a'),
+  'a delete': async () => {
+    const confirm = () => findEl((props) => props.open && typeof props.onConfirm === 'function')
+    gridEl().props.onDelete('a')
+    await until(confirm, 'the delete is asked about')
+    await confirm().props.onConfirm()
+  },
+  'a save of the open note': async () => {
+    gridEl().props.onOpen('a')
+    await until(() => gridEl().props.editor, 'the note is open')
+    await gridEl().props.editor.onSave(note('a').meta, 'typed')
+  },
+  'an attach': async () => {
+    gridEl().props.onOpen('a')
+    await until(() => gridEl().props.editor, 'the note is open')
+    await gridEl().props.editor.putAttachment(new File(['new'], 'new.png', { type: 'image/png' }))
+  },
+  'a recovered conflict': () => storage._receiveConflict({
+    path: notePath('a'), status: 412, writeId: 'w1', refusedValue: note('a', 'refused'),
+  }),
+}
+
+for (const [name, change] of [['nothing', null], ...Object.entries(changes)]) {
+  test(change ? `${name} stops the attachment cleanup` : 'an unused attachment is cleared after the notes load', { skip }, async () => {
+    const blob = 'attachments/unused.png'
+    let release
+    const held = new Promise((resolve) => { release = resolve })
+    let reading = false
+    const writes = []
+    const server = await mountWith([['a', 'body']], (server) => {
+      server.seed(blob, new Blob(['x']), 'blob', 'image/png')
+      const { fetch } = globalThis
+      globalThis.fetch = async (url, init) => {
+        if (url.includes('include_content')) { reading = true; await held }
+        const response = await fetch(url, init)
+        if (/\/(notes|attachments)\/[^?]+$/.test(url) && init?.method) writes.push(init.method)
+        if (!url.includes('/attachments?')) return response
+        const listing = await response.json()
+        for (const entry of listing.entries) entry.modified_at = '2026-01-01T00:00:00.000Z'
+        return { ...response, json: async () => listing }
+      }
+    })
+    await until(() => reading, 'the cleanup is reading the notes')
+    if (change) {
+      await change()
+      await until(() => writes.some((method) => method !== 'GET'), 'the change is sent')
+    }
+    release()
+    if (change) await flush(40)
+    else await until(() => !server.serverHas(blob), 'the unused attachment is deleted')
+    assert.equal(server.serverHas(blob), !!change)
+  })
+}
