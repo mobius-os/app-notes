@@ -1,12 +1,18 @@
-// Overlay note editor: header (back, title, pin, color, read-only, type toggle,
-// attach, status, delete) + live-inline CodeMirror body. Image attachments the
-// body no longer embeds render in a strip below the editor (see strandedImageRefs).
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+// The one note editor, in two shapes that share all saving behaviour:
+//   variant="card"  the wall card itself becomes editable, in its own column;
+//   variant="page"  a full note page, used by the folder view.
+// Image attachments the body no longer embeds render in a strip below the text
+// (see strandedImageRefs).
+import { useState, useEffect, useImperativeHandle, useRef, useCallback, useMemo } from 'react'
 import { strandedImageRefs, bodyAttachmentRefs } from '../lib/attachments.js'
 import { releaseAttachment } from '../lib/attachment-leases.js'
 import { toSdrImage } from '../lib/sdr-image.js'
 import ColorPicker from './ColorPicker.jsx'
+import FolderPicker from './FolderPicker.jsx'
+import { normalizeColorName } from './colors.js'
+import { folderById, folderLabel } from '../lib/folders.js'
 import Editor from '../editor/Editor.jsx'
+import { insertFormula, openInsertMenu, undo } from '../editor/suggest.js'
 import { Icon } from './icons.jsx'
 
 const AUTOSAVE_MS = 600
@@ -32,23 +38,33 @@ function taskSummary(body) {
   return `${tasks.length} task${tasks.length === 1 ? '' : 's'} · ${done} done`
 }
 
-export default function EditorPanel({ note, onSave, onBack, onDelete, resolveAttachment, putAttachment, status, forceSave, closeRequestRef, inactive = false, isDraft = false }) {
+// The toolbar buttons keep focus in the text while pressed with a pointer, so a
+// phone keyboard does not close and reopen around every action.
+const keepFocus = (event) => event.preventDefault()
+
+export default function EditorPanel({
+  note, onSave, onBack, onDelete, resolveAttachment, putAttachment, status, forceSave,
+  closeRequestRef, actionsRef, inactive = false, isDraft = false,
+  variant = 'page', showBack = true, toolsBelow = false, focusOn = null,
+  folders = [], onCreateFolder, onFolderUsed, onOpenPage,
+}) {
+  const inCard = variant === 'card'
   const [title, setTitle] = useState(note.meta.title || '')
   const [body, setBody] = useState(note.body || '')
   const [showColors, setShowColors] = useState(false)
+  const [showFolders, setShowFolders] = useState(false)
   const [attachErr, setAttachErr] = useState('')
   const [closing, setClosing] = useState(false)
   const timer = useRef(null)
   const viewRef = useRef(null)
   const sheetRef = useRef(null)
-  const backRef = useRef(null)
   const titleRef = useRef(null)
-  const openerRef = useRef(null)
   const focusTimer = useRef(null)
   const closeInFlight = useRef(null)
   const pendingSaves = useRef(new Set())
   const attachmentRef = useRef(null)
   const colorBtnRef = useRef(null)
+  const folderBtnRef = useRef(null)
   // `latest` always names the note the title/body BUFFER currently belongs to.
   // It is only re-pointed at a new note AFTER that note's edits have been
   // flushed (see the id-change effect), so a debounced flush never writes the
@@ -65,9 +81,18 @@ export default function EditorPanel({ note, onSave, onBack, onDelete, resolveAtt
   const isChecklist = note.meta.type === 'checklist'
   const locked = !!note.meta.locked
 
+  const folder = folderById(folders, note.meta.folder)
+
   const toggleColorPicker = useCallback((event) => {
     colorBtnRef.current = event.currentTarget
+    setShowFolders(false)
     setShowColors((visible) => !visible)
+  }, [])
+
+  const toggleFolderPicker = useCallback((event) => {
+    folderBtnRef.current = event.currentTarget
+    setShowColors(false)
+    setShowFolders((visible) => !visible)
   }, [])
 
   useEffect(() => {
@@ -156,9 +181,12 @@ export default function EditorPanel({ note, onSave, onBack, onDelete, resolveAtt
     return Promise.all([...alreadyPending, request]).then(() => undefined)
   }, [saveCurrentNote, forceSave, liveBody])
 
-  const closeEditor = useCallback((fromShell = false) => {
+  // Resolves true once the note is saved and left, false when it has to stay open.
+  // `switching` means another note opens next, so the app keeps its place.
+  const closeEditor = useCallback((fromShell = false, switching = false) => {
     if (closeInFlight.current) return closeInFlight.current
     setShowColors(false)
+    setShowFolders(false)
     setClosing(true)
     const run = (async () => {
       try {
@@ -168,8 +196,7 @@ export default function EditorPanel({ note, onSave, onBack, onDelete, resolveAtt
         return false
       }
       setClosing(false)
-      await onBack(fromShell)
-      return true
+      return (await onBack(fromShell, switching)) !== false
     })()
     closeInFlight.current = run
     const clear = () => { if (closeInFlight.current === run) closeInFlight.current = null }
@@ -188,75 +215,84 @@ export default function EditorPanel({ note, onSave, onBack, onDelete, resolveAtt
     }
   }, [closeEditor, closeRequestRef])
 
-  // Treat the editor as the modal its ARIA contract advertises: move focus into
-  // it on open and restore the card/new-note action that launched it on close.
+  // Start writing where the owner pointed: `focusOn` is { area, pos } from the
+  // clicked card, or null for a page that was only opened to read. On close, focus
+  // goes back to the card or row this note was opened from.
   useEffect(() => {
-    const active = typeof document !== 'undefined' ? document.activeElement : null
-    openerRef.current = active && active !== document.body ? active : null
-    const focusEditor = () => {
-      focusTimer.current = null
-      if (locked) backRef.current?.focus?.()
-      else if (viewRef.current?.focus) viewRef.current.focus()
-      else titleRef.current?.focus?.()
-    }
-    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-      focusTimer.current = window.requestAnimationFrame(focusEditor)
-    } else {
-      focusTimer.current = setTimeout(focusEditor, 0)
-    }
+    const later = typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+      ? (fn) => window.requestAnimationFrame(fn)
+      : (fn) => setTimeout(fn, 0)
+    let live = true
+    later(() => {
+      if (!live) return
+      // A clicked word is already on screen; moving the page would lose the place.
+      if (inCard && focusOn?.pos == null) sheetRef.current?.scrollIntoView?.({ block: 'nearest' })
+      if (!focusOn) return
+      if (locked) { sheetRef.current?.focus?.({ preventScroll: true }); return }
+      if (focusOn.area === 'title' && titleRef.current?.focus) {
+        titleRef.current.focus({ preventScroll: true })
+        const at = focusOn.pos ?? titleRef.current.value.length
+        titleRef.current.setSelectionRange(at, at)
+        return
+      }
+      const v = viewRef.current
+      if (!v?.focus) return
+      const end = v.state.doc.length
+      v.dispatch({ selection: { anchor: Math.min(focusOn.pos ?? end, end) } })
+      v.focus()
+    })
     return () => {
-      if (focusTimer.current != null) {
-        if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(focusTimer.current)
-        else clearTimeout(focusTimer.current)
-      }
-      const opener = openerRef.current
-      const stillMounted = typeof document === 'undefined' || typeof document.contains !== 'function' || document.contains(opener)
-      if (opener && stillMounted && typeof opener.focus === 'function') opener.focus()
-      else {
-        const focusFallback = () => document.querySelector?.('.nt-new-note-btn, .nt-empty-action')?.focus?.()
-        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-          window.requestAnimationFrame(focusFallback)
-        } else {
-          setTimeout(focusFallback, 0)
-        }
-      }
+      live = false
+      if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return
+      later(() => {
+        if (document.activeElement && document.activeElement !== document.body) return
+        document.querySelector(`[data-note-id="${note.meta.id}"]`)?.focus?.({ preventScroll: true })
+      })
     }
     // Focus is an open/close concern; a later lock toggle must not steal focus.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const onDialogKeyDown = useCallback((e) => {
-    if (inactive) return
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      e.stopPropagation()
-      if (showColors) setShowColors(false)
-      else closeEditor()
-      return
+  // An edited card closes when the owner clicks anywhere else. A click that began
+  // inside (dragging a selection out of the card) or in one of its pickers doesn't
+  // count, nor does the click that opened it.
+  const closeRef = useRef(closeEditor)
+  closeRef.current = closeEditor
+  useEffect(() => {
+    if (!inCard || inactive || typeof document === 'undefined') return undefined
+    const openedAt = typeof performance === 'undefined' ? 0 : performance.now()
+    let beganInside = false
+    const isInside = (target) => !!(sheetRef.current?.contains(target) || target?.closest?.('[data-nt-popover]'))
+    const onDown = (e) => { beganInside = isInside(e.target) }
+    const onClick = (e) => {
+      if (e.timeStamp <= openedAt || beganInside || isInside(e.target)) return
+      closeRef.current()
     }
-    if (e.defaultPrevented) return
-    if (e.key !== 'Tab' || showColors) return
-    const candidates = sheetRef.current?.querySelectorAll(
-      'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], [tabindex]:not([tabindex="-1"])'
-    )
-    const focusable = Array.from(candidates || []).filter((el) => (
-      typeof el.getClientRects !== 'function' || el.getClientRects().length > 0
-    ))
-    if (!focusable.length) {
-      e.preventDefault()
-      return
+    document.addEventListener('pointerdown', onDown, true)
+    document.addEventListener('click', onClick)
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      document.removeEventListener('click', onClick)
     }
-    const first = focusable[0]
-    const last = focusable[focusable.length - 1]
-    const active = document.activeElement
-    if (e.shiftKey && active === first) {
-      e.preventDefault()
-      last.focus()
-    } else if (!e.shiftKey && active === last) {
-      e.preventDefault()
-      first.focus()
-    }
-  }, [closeEditor, inactive, showColors])
+  }, [inCard, inactive])
+
+  const onEditorKeyDown = useCallback((e) => {
+    if (inactive || e.key !== 'Escape') return
+    e.preventDefault()
+    e.stopPropagation()
+    if (showColors) setShowColors(false)
+    else if (showFolders) setShowFolders(false)
+    else closeEditor()
+  }, [closeEditor, inactive, showColors, showFolders])
+
+  // Titles wrap instead of scrolling sideways, so the field grows with its text.
+  // Browsers without field-sizing need the height measured.
+  useEffect(() => {
+    const el = titleRef.current
+    if (!el?.style || typeof CSS === 'undefined' || CSS.supports?.('field-sizing', 'content')) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+  }, [title])
 
   // Switching directly from one note to another in the editor: flush the
   // OUTGOING note's pending edits (held in `latest`, still pointing at the old
@@ -360,6 +396,16 @@ export default function EditorPanel({ note, onSave, onBack, onDelete, resolveAtt
     // type-toggle doesn't raise an unhandled rejection.
     saveMetaPatch({ type: nextType }, nextBody).catch(() => {})
   }, [isChecklist, liveBody, replaceEditorBody, saveMetaPatch, locked])
+
+  const moveTo = useCallback((folderId) => {
+    setShowFolders(false)
+    if ((folderId || null) === (latest.current?.note?.meta?.folder || null)) return
+    if (folderId) onFolderUsed?.(folderId)
+    saveMetaPatch({ folder: folderId || null }).catch(() => {})
+  }, [onFolderUsed, saveMetaPatch])
+
+  // For the app, when something outside the editor affects the open note.
+  useImperativeHandle(actionsRef, () => ({ save: flushSave, moveTo }), [flushSave, moveTo])
 
   function insertMarkdown(md) {
     if (locked) return liveBody()
@@ -470,220 +516,194 @@ export default function EditorPanel({ note, onSave, onBack, onDelete, resolveAtt
 
   const count = wordCount(body)
   const tasks = taskSummary(body)
+  const tone = normalizeColorName(note.meta.color)
+  const iconSize = inCard ? 16 : 18
 
-  return (
-    <div
-      className="nt-editor-root"
-      aria-hidden={inactive ? 'true' : undefined}
-      inert={inactive ? true : undefined}
-      onClick={(e) => { if (!inactive && e.target === e.currentTarget) closeEditor() }}
-    >
+  const action = (name, label, onClick, { active, danger, disabled } = {}) => (
+    <button
+      type="button"
+      onPointerDown={keepFocus}
+      onClick={onClick}
+      aria-label={label}
+      aria-pressed={active}
+      title={label}
+      disabled={disabled || closing}
+      className={`nt-icon-btn${active ? ' is-active' : ''}${danger ? ' is-danger' : ''}`}
+    ><Icon name={name} size={iconSize} /></button>
+  )
+
+  const toolbar = (
+    <div className="nt-editor-actions" role="toolbar" aria-label="Note actions">
+      {action('pin', note.meta.pinned ? 'Unpin' : 'Pin', () => {
+        saveMetaPatch({ pinned: !latest.current?.note?.meta?.pinned }).catch(() => {})
+      }, { active: !!note.meta.pinned })}
+      {action('palette', 'Color', toggleColorPicker)}
+      {action('folder', folder ? `Move from ${folder.name}` : 'Move to folder', toggleFolderPicker)}
+      {action(locked ? 'lock' : 'unlock', locked ? 'Unlock' : 'Lock', () => {
+        saveMetaPatch({ locked: !locked }).catch(() => {})
+      }, { active: locked })}
+      {inCard && onOpenPage && action('expand', 'Open as page', () => onOpenPage(note.meta.id))}
+      {action('trash', locked ? 'Unlock before deleting' : 'Delete', () => onDelete(note.meta.id), { danger: true, disabled: locked })}
+    </div>
+  )
+
+  // What you put in the note, apart from what you do with it. In a card it shares the
+  // last row with Done; on a phone page it sits above the keyboard.
+  const writing = (run) => () => { if (viewRef.current) run(viewRef.current) }
+  const writingTools = (
+    <div className="nt-writing-tools" role="toolbar" aria-label="Writing tools">
+      {action('plus', 'Insert heading, list or quote', writing(openInsertMenu), { disabled: locked })}
+      {action('checklist', isChecklist ? 'Switch to note' : 'Switch to checklist', toggleType, { active: isChecklist, disabled: locked })}
+      {action('formula', 'Insert formula', writing(insertFormula), { disabled: locked })}
+      {action('paperclip', 'Attach image or file', () => attachmentRef.current?.click(), { disabled: locked })}
+      <span className="nt-touch-only">{action('undo', 'Undo typing', writing(undo), { disabled: locked })}</span>
+    </div>
+  )
+
+  const titleField = (
+    <textarea
+      ref={titleRef}
+      rows={1}
+      name="note-title"
+      autoComplete="off"
+      value={title}
+      readOnly={locked || closing}
+      onChange={(e) => { if (!locked && !closing) setTitle(e.target.value.replace(/\n/g, ' ')) }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' || e.nativeEvent?.isComposing) return
+        e.preventDefault()
+        viewRef.current?.focus()
+      }}
+      placeholder="Title"
+      aria-label="Note title"
+      enterKeyHint="next"
+      className="nt-title-input"
+    />
+  )
+
+  const bodyField = (
+    <Editor
+      value={body}
+      onChange={locked || closing ? () => {} : setBody}
+      resolveAttachment={resolveAttachment}
+      viewRef={viewRef}
+      syncKey={note.meta.id}
+      readOnly={locked || closing}
+    />
+  )
+
+  const strip = strandedItems.length > 0 && (
+    <div className="nt-attach-strip" aria-label="Attached images">
+      {strandedItems.map((item, index) => (
+        <img
+          key={item.ref}
+          src={item.url}
+          alt={`Attached image ${index + 1}`}
+          className="nt-attach-thumb"
+        />
+      ))}
+    </div>
+  )
+
+  const extras = (
+    <>
+      <input ref={attachmentRef} type="file" name="note-attachment" onChange={handleFile} disabled={locked} className="nt-file-input" />
+      {showColors && (
+        <ColorPicker
+          anchorRef={colorBtnRef}
+          placement={inCard ? 'above' : 'below'}
+          current={note.meta.color}
+          onPick={(c) => { saveMetaPatch({ color: c }).catch(() => {}); setShowColors(false) }}
+          onDismiss={() => setShowColors(false)}
+        />
+      )}
+      {showFolders && (
+        <FolderPicker
+          anchorRef={folderBtnRef}
+          folders={folders}
+          current={folder?.id || null}
+          onPick={moveTo}
+          onCreate={(name) => moveTo(onCreateFolder(name))}
+          onDismiss={() => setShowFolders(false)}
+        />
+      )}
+    </>
+  )
+
+  const shownStatus = closing ? 'Saving…' : status
+  const statusLine = shownStatus && (
+    <span className="nt-status is-default" role="status" aria-live="polite">{shownStatus}</span>
+  )
+  const attachError = attachErr && <div className="nt-attach-err" role="alert">{attachErr}</div>
+
+  if (inCard) {
+    return (
       <section
         ref={sheetRef}
-        className={`nt-editor-sheet${locked ? ' is-locked' : ''}`}
-        role="dialog"
-        aria-modal="true"
+        tabIndex={-1}
+        className={`nt-card is-editing${tone ? ` nt-card--${tone}` : ''}${locked ? ' is-locked' : ''}`}
         aria-busy={closing ? 'true' : undefined}
-        aria-label={title || 'Untitled note'}
-        onKeyDown={onDialogKeyDown}
-        onClick={(e) => e.stopPropagation()}
+        aria-label={`Editing ${title || 'untitled note'}`}
+        inert={inactive ? true : undefined}
+        onKeyDown={onEditorKeyDown}
       >
-      <header className="nt-editor-hdr">
-        <div className="nt-editor-toolbar">
-          <button
-            ref={backRef}
-            type="button"
-            onClick={() => closeEditor()}
-            aria-label="Back"
-            disabled={closing}
-            className="nt-hdr-btn"
-          ><Icon name="back" size={18} /></button>
-          <div className="nt-editor-actions nt-desktop-only" role="toolbar" aria-label="Note actions">
-            <button
-              type="button"
-              onClick={() => {
-                const current = latest.current?.note?.meta?.pinned
-                saveMetaPatch({ pinned: !current }).catch(() => {})
-              }}
-              aria-label={note.meta.pinned ? 'Unpin' : 'Pin'}
-              aria-pressed={note.meta.pinned}
-              disabled={closing}
-              title={note.meta.pinned ? 'Unpin' : 'Pin'}
-              className={`nt-hdr-btn${note.meta.pinned ? ' is-active' : ''}`}
-            ><Icon name="pin" size={16} /></button>
-            <button
-              type="button"
-              onClick={() => attachmentRef.current && attachmentRef.current.click()}
-              aria-label="Attach image or file"
-              title="Attach image or file"
-              disabled={locked || closing}
-              className="nt-hdr-btn"
-            ><Icon name="paperclip" size={16} /></button>
-            <div className="nt-color-anchor">
-              <button
-                type="button"
-                onClick={toggleColorPicker}
-                aria-label="Color"
-                title="Color"
-                disabled={closing}
-                className="nt-hdr-btn"
-              ><Icon name="palette" size={17} /></button>
-            </div>
-            <button
-              type="button"
-              onClick={() => saveMetaPatch({ locked: !locked }).catch(() => {})}
-              aria-label={locked ? 'Allow edits' : 'Make read-only'}
-              aria-pressed={locked}
-              disabled={closing}
-              title={locked ? 'Allow edits' : 'Make read-only'}
-              className={`nt-hdr-btn${locked ? ' is-active' : ''}`}
-            ><Icon name={locked ? 'edit' : 'lock'} size={16} /></button>
-            <button
-              type="button"
-              onClick={toggleType}
-              aria-label={isChecklist ? 'Switch to note' : 'Switch to checklist'}
-              aria-pressed={isChecklist}
-              disabled={locked || closing}
-              title={isChecklist ? 'Switch to note' : 'Switch to checklist'}
-              className={`nt-hdr-btn${isChecklist ? ' is-active' : ''}`}
-            ><Icon name={isChecklist ? 'checklist' : 'note'} size={16} /></button>
+        <div className="nt-card-edit">{titleField}{bodyField}</div>
+        {strip}
+        {attachError}
+        <footer className="nt-card-dock">
+          {toolbar}
+          <div className="nt-card-dock-foot">
+            {!locked && writingTools}
+            {statusLine || (
+              <span className="nt-card-dock-note">
+                {(locked || folder) && <Icon name={locked ? 'lock' : 'folder'} size={14} />}
+                <span>{locked ? 'Locked' : folder ? folder.name : isDraft ? 'New note' : editorDate(note.meta)}</span>
+              </span>
+            )}
+            <button type="button" className="nt-done-btn" onClick={() => closeEditor()} disabled={closing}>Done</button>
           </div>
-          <div className="nt-mobile-actions" role="toolbar" aria-label="Writing actions">
-            <button
-              type="button"
-              onClick={() => attachmentRef.current && attachmentRef.current.click()}
-              aria-label="Attach image or file"
-              title="Attach image or file"
-              disabled={locked || closing}
-              className="nt-hdr-btn"
-            ><Icon name="paperclip" size={16} /></button>
-            <button
-              type="button"
-              onClick={toggleType}
-              aria-label={isChecklist ? 'Switch to note' : 'Switch to checklist'}
-              aria-pressed={isChecklist}
-              disabled={locked || closing}
-              title={isChecklist ? 'Switch to note' : 'Switch to checklist'}
-              className={`nt-hdr-btn${isChecklist ? ' is-active' : ''}`}
-            ><Icon name={isChecklist ? 'checklist' : 'note'} size={16} /></button>
-          </div>
-          <div className="nt-hdr-spacer" />
-          {(closing || status) && (
-            <span className="nt-status is-default" role="status" aria-live="polite">
-              {closing ? 'Saving…' : status}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => onDelete(note.meta.id)}
-            aria-label="Delete"
-            title={locked ? 'Allow edits before deleting' : 'Delete'}
-            disabled={locked || closing}
-            className="nt-hdr-btn is-danger nt-desktop-only"
-          ><Icon name="trash" size={16} /></button>
-        </div>
-        <div className="nt-mobile-note-options" role="toolbar" aria-label="Note options">
-          <button
-            type="button"
-            onClick={() => saveMetaPatch({ pinned: !note.meta.pinned }).catch(() => {})}
-            aria-label={note.meta.pinned ? 'Unpin note' : 'Pin note'}
-            aria-pressed={note.meta.pinned}
-            disabled={closing}
-            className={`nt-mobile-option-btn${note.meta.pinned ? ' is-active' : ''}`}
-          >
-            <Icon name="pin" size={15} />
-            <span>{note.meta.pinned ? 'Unpin' : 'Pin'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={toggleColorPicker}
-            aria-label="Color"
-            aria-expanded={showColors}
-            disabled={closing}
-            className="nt-mobile-option-btn"
-          >
-            <Icon name="palette" size={16} />
-            <span>Color</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => saveMetaPatch({ locked: !locked }).catch(() => {})}
-            aria-label={locked ? 'Allow edits' : 'Make read-only'}
-            aria-pressed={locked}
-            disabled={closing}
-            className={`nt-mobile-option-btn${locked ? ' is-active' : ''}`}
-          >
-            <Icon name={locked ? 'edit' : 'lock'} size={15} />
-            <span>{locked ? 'Edit' : 'Read-only'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onDelete(note.meta.id)}
-            aria-label="Delete note"
-            title={locked ? 'Allow edits before deleting' : 'Delete note'}
-            disabled={locked || closing}
-            className="nt-mobile-option-btn is-danger"
-          >
-            <Icon name="trash" size={15} />
-            <span>Delete</span>
-          </button>
-        </div>
-        {showColors && (
-          <ColorPicker
-            anchorRef={colorBtnRef}
-            placement="below"
-            align="start"
-            current={note.meta.color}
-            onPick={(c) => { saveMetaPatch({ color: c }).catch(() => {}); setShowColors(false) }}
-            onDismiss={() => setShowColors(false)}
-          />
-        )}
-        <input ref={attachmentRef} type="file" name="note-attachment" onChange={handleFile} disabled={locked} className="nt-file-input" />
-      </header>
-
-      {attachErr && (
-        <div className="nt-attach-err" role="alert">{attachErr}</div>
-      )}
-
-      <div className="nt-editor-title-band">
-        <input
-          ref={titleRef}
-          name="note-title"
-          autoComplete="off"
-          value={title}
-          readOnly={locked || closing}
-          onChange={(e) => { if (!locked && !closing) setTitle(e.target.value) }}
-          placeholder="Title"
-          aria-label="Note title"
-          className="nt-title-input"
-        />
-      </div>
-
-      <div className="nt-editor-body">
-        <Editor value={body} onChange={locked || closing ? () => {} : setBody} resolveAttachment={resolveAttachment} viewRef={viewRef} syncKey={note.meta.id} readOnly={locked || closing} />
-      </div>
-
-      <footer className="nt-editor-foot" aria-label="Note metadata">
-        <span>{isDraft ? 'New note' : editorDate(note.meta)}</span>
-        <span>{count} word{count === 1 ? '' : 's'}</span>
-        {isDraft && <span>Autosaves as you type</span>}
-        {tasks && <span>{tasks}</span>}
-        {locked && <span>Read-only</span>}
-      </footer>
-
-      {strandedItems.length > 0 && (
-        <div className="nt-attach-strip" aria-label="Attached images">
-          {strandedItems.map((item, index) => (
-            <img
-              key={item.ref}
-              src={item.url}
-              alt={`Attached image ${index + 1}`}
-              className="nt-attach-thumb"
-            />
-          ))}
-        </div>
-      )}
+        </footer>
+        {extras}
       </section>
-    </div>
+    )
+  }
+
+  return (
+    <section
+      ref={sheetRef}
+      tabIndex={-1}
+      className={`nt-page${tone ? ` nt-page--${tone}` : ''}${locked ? ' is-locked' : ''}`}
+      aria-busy={closing ? 'true' : undefined}
+      aria-label={title || 'Untitled note'}
+      inert={inactive ? true : undefined}
+      onKeyDown={onEditorKeyDown}
+    >
+      <header className="nt-page-bar">
+        {showBack && (
+          <button type="button" onClick={() => closeEditor()} aria-label="Back" title="Back" disabled={closing} className="nt-icon-btn">
+            <Icon name="back" size={18} />
+          </button>
+        )}
+        {statusLine || <span className="nt-page-trail">{folder ? folderLabel(folders, folder.id) : ''}</span>}
+        {!locked && !toolsBelow && writingTools}
+        {toolbar}
+        {extras}
+      </header>
+      {attachError}
+      <div className="nt-page-scroll">
+        <div className="nt-page-column">
+          {titleField}
+          <div className="nt-page-meta" aria-label="Note details">
+            {locked && <span className="nt-locked-tag"><Icon name="lock" size={13} />Locked</span>}
+            <span>{isDraft ? 'New note' : editorDate(note.meta)}</span>
+            <span>{count} word{count === 1 ? '' : 's'}</span>
+            {tasks && <span>{tasks}</span>}
+          </div>
+          {bodyField}
+          {strip}
+        </div>
+      </div>
+      {!locked && toolsBelow && <footer className="nt-page-tools">{writingTools}</footer>}
+    </section>
   )
 }

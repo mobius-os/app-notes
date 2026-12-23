@@ -14,6 +14,7 @@
 import { buildIndex } from './index-cache.js'
 import { attachmentPath, extFromType, referencedAttachments } from './attachments.js'
 import { notePath } from './note-doc.js'
+import { folderPath } from './folders.js'
 import { leaseAttachment, releaseAttachment, inflightAttachmentPaths } from './attachment-leases.js'
 
 // Re-export so callers that already reach for attachments through the store can
@@ -77,6 +78,30 @@ export async function writeIndex(notes) {
 export async function readIndex() {
   try { return await S().get('index.json') } catch { return null }
 }
+
+// Every folder record, or null when the list can't be known yet (a cold offline
+// start), so the caller keeps what it has instead of treating it as empty.
+export async function listFolders() {
+  let listing
+  try {
+    listing = typeof S().listWithStatus === 'function'
+      ? await S().listWithStatus('folders')
+      : { entries: await S().list('folders'), complete: window.mobius?.online !== false }
+  } catch { return null }
+  if (!listing || listing.complete !== true) return null
+  const files = (listing.entries || []).filter((e) => e.type === 'file' && e.name.endsWith('.json'))
+  const docs = await Promise.all(files.map((e) => S().get(e.path).catch(() => null)))
+  return docs.filter((d) => d && d.id && d.name)
+}
+
+export const saveFolder = (folder) => S().set(folderPath(folder.id), folder)
+export const removeFolder = (id) => S().remove(folderPath(id))
+
+// How the owner left the app: which view, and which folders were expanded.
+export async function readLayout() {
+  try { return await S().get('layout.json') } catch { return null }
+}
+export const writeLayout = (layout) => S().set('layout.json', layout)
 
 // Store a File/Blob as a content-addressed attachment; returns
 // {sha, ext, path, name}. Same bytes -> same sha -> same path (dedupe). The

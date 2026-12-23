@@ -3,8 +3,8 @@
 ## 1. Goal
 
 Notes is a fast, local-feeling writing surface for one Möbius owner. It supports
-live Markdown, checklists, math, attachments, pinning, color, locking, and search
-without inventing a persistence system beside the platform's own.
+live Markdown, checklists, math, attachments, pinning, color, locking, folders,
+and search without inventing a persistence system beside the platform's own.
 
 The durable design is intentionally small:
 
@@ -49,6 +49,7 @@ Canonical notes live at `notes/<id>.json`:
     "pinned": false,
     "locked": false,
     "color": null,
+    "folder": "folder id, absent at the top level",
     "type": "note",
     "attachments": [],
     "mobius_rev": 1,
@@ -83,6 +84,20 @@ optimistic writes are marked only long enough to recognize their echo. If the
 owner continues typing before an older echo arrives, that echo cannot rewind the
 buffer or cursor. Any genuinely external value is adopted verbatim and does not
 trigger a stale autosave back over itself.
+
+### Folders
+
+Each folder is its own document at `folders/<id>.json`, so two devices creating or
+renaming different folders never conflict. A note names its folder; a folder does
+not list its notes. A note with no folder, or with one that no longer exists, sits
+at the top level, which is never shown as a folder. `usedAt` is stamped when a note
+is moved in, and "recent folders" is a sort over it rather than a second list.
+Deleting a folder moves its contents up one level and never deletes a note.
+
+### What counts as an edit
+
+`updated` orders the wall, so only writing (title, body, type, attachments) stamps
+it. Pinning, coloring, locking and moving are saved without moving the note.
 
 ## 5. Save and close invariants
 
@@ -141,11 +156,30 @@ resurrect on the next migration.
 
 - Markdown card previews are sanitized and cannot load arbitrary remote media.
 - Attachment resolution stays inside app-scoped storage.
-- KaTeX styling comes from the platform's versioned local asset.
+- KaTeX styling comes from the platform's unversioned local asset
+  (`/vendor/katex/`). The platform bundles its own KaTeX into the app, so a pinned
+  stylesheet version drifts from it and disappears on a platform update.
+- One scanner (`math-scan.js`) decides what is a formula for the card, the editor and
+  the suggestions. Prices, code and escaped dollars stay text.
+- Cards hold formulas out of Markdown and the sanitizer as single private-use
+  characters, then draw them; KaTeX runs without trusted commands.
+- The formula at the caret shows its source plus a live drawing: floating above for
+  inline, underneath for display. While it doesn't parse, the last good drawing stays,
+  dimmed. This also works before the closing `$` exists.
+- `/` and LaTeX suggestions share one small menu (`suggest.js`), because CodeMirror's
+  autocomplete is not among the modules the platform supports for apps.
 - No native dialogs are used; confirmations are in-app and accessible.
 - Touch targets meet the 44px floor and text inputs avoid iOS zoom.
-- The editor is a focus-managed modal surface with safe-area padding and a
-  save-aware shell Back handler.
+- There is one editor. On the wall it replaces the card inside the same tile; in
+  the folder view, and on "Open as page", it is a page. Neither is a modal.
+- Tiles are measured and placed by `top`/`left`, not transforms, because the
+  sticky card toolbar ignores transforms. DOM order stays recency order.
+- While a card is edited the wall is frozen: saves, pins and search changes cannot
+  move it, and other cards only slide down in their own column. On a phone the
+  edited card takes the full width at the height where it was tapped.
+- Back goes through `window.mobius.nav`, which owns history for the frame, and
+  waits for the save like Done does.
+- A lock prevents editing and deleting. It is not encryption or a password.
 - Signals contain only primitive operational metadata, never note text, search
   terms, or filenames.
 
@@ -159,7 +193,7 @@ The test suite covers:
 - legacy migration and delete-without-resurrection;
 - attachment reference preservation, leases, and conservative GC;
 - offline placeholder loading and reconnect replacement;
-- index, hashing, search, preview sanitizing, checklist, and layout contracts;
+- index, hashing, search, preview sanitizing, checklist, folder, wall, and layout contracts;
 - the real platform document primitive when a platform checkout is supplied;
 - the complete manifest-declared source graph via the platform validator.
 

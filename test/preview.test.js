@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert'
 import {firstLocalImageRef, localImageRefs, neutralizePreviewMarkdown, PREVIEW_SANITIZE_OPTIONS} from '../src/lib/preview.js'
 
-test('neutralizePreviewMarkdown preserves labels but removes URLs', () => {
+test('neutralizePreviewMarkdown preserves labels but removes URLs and already-shown images', () => {
   const md = [
     '![remote pixel](https://example.test/track.png)',
     '![receipt](attachments/abc123.png)',
@@ -13,7 +13,7 @@ test('neutralizePreviewMarkdown preserves labels but removes URLs', () => {
   const out = neutralizePreviewMarkdown(md)
 
   assert.ok(out.includes('remote pixel'))
-  assert.ok(out.includes('receipt'))
+  assert.ok(!out.includes('receipt'), 'an attached image is shown as a thumbnail, so its name is not repeated')
   assert.ok(out.includes('external'))
   assert.ok(out.includes('file'))
   assert.ok(!out.includes('https://'))
@@ -23,6 +23,7 @@ test('neutralizePreviewMarkdown preserves labels but removes URLs', () => {
 test('preview sanitizer forbids network-bearing tags and attributes', () => {
   assert.ok(PREVIEW_SANITIZE_OPTIONS.FORBID_TAGS.includes('img'))
   assert.ok(PREVIEW_SANITIZE_OPTIONS.FORBID_TAGS.includes('iframe'))
+  assert.ok(PREVIEW_SANITIZE_OPTIONS.FORBID_TAGS.includes('style'), 'a note cannot restyle the app')
   assert.ok(PREVIEW_SANITIZE_OPTIONS.FORBID_ATTR.includes('href'))
   assert.ok(PREVIEW_SANITIZE_OPTIONS.FORBID_ATTR.includes('src'))
   assert.ok(PREVIEW_SANITIZE_OPTIONS.FORBID_ATTR.includes('srcset'))

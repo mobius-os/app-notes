@@ -3,8 +3,8 @@ import assert from 'node:assert'
 import {NOTE_COLORS, colorHex, normalizeColorName} from '../src/ui/colors.js'
 import {CSS} from '../src/ui/css.js'
 
-test('palette is the muted tone set: default + 5 tones', () => {
-  assert.deepEqual(NOTE_COLORS.map((c) => c.name), [null, 'slate', 'moss', 'sand', 'clay', 'plum'])
+test('palette is the muted tone set: default + 7 tones', () => {
+  assert.deepEqual(NOTE_COLORS.map((c) => c.name), [null, 'slate', 'teal', 'moss', 'sand', 'clay', 'rose', 'plum'])
   for (const c of NOTE_COLORS.slice(1)) assert.match(c.hex, /^#[0-9a-f]{6}$/i)
 })
 
@@ -36,6 +36,6 @@ test('unknown or absent color names resolve to default, never crash', () => {
 })
 
 test('tone classes tint the whole note card, not only the stripe', () => {
-  assert.match(CSS, /\.nt-card--moss\s*\{[^}]*background:\s*color-mix\(in srgb, var\(--nt-note-tone\) 14%, var\(--surface\)\)/s)
-  assert.match(CSS, /\.nt-card--moss\s*\{[^}]*border-color:\s*color-mix\(in srgb, var\(--nt-note-tone\) 36%, var\(--border\)\)/s)
+  assert.match(CSS, /\.nt-card--moss\s*\{[^}]*--nt-card-bg:\s*color-mix\(in srgb, var\(--nt-note-tone\) 30%, var\(--surface\)\)/s)
+  assert.match(CSS, /\.nt-card--moss\s*\{[^}]*border-color:\s*color-mix\(in srgb, var\(--nt-note-tone\) 46%, var\(--border\)\)/s)
 })

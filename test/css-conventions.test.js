@@ -13,11 +13,15 @@ import { CSS } from '../src/ui/css.js'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const EXT = readFileSync(resolve(HERE, '..', 'src', 'editor', 'extensions.js'), 'utf8')
 const APP = readFileSync(resolve(HERE, '..', 'src', 'app.jsx'), 'utf8')
+const TOP_BAR = readFileSync(resolve(HERE, '..', 'src', 'ui', 'TopBar.jsx'), 'utf8')
 const CARD = readFileSync(resolve(HERE, '..', 'src', 'ui', 'Card.jsx'), 'utf8')
 const EDITOR = readFileSync(resolve(HERE, '..', 'src', 'editor', 'Editor.jsx'), 'utf8')
 const LIVE_PREVIEW = readFileSync(resolve(HERE, '..', 'src', 'editor', 'livePreview.js'), 'utf8')
 const EDITOR_PANEL = readFileSync(resolve(HERE, '..', 'src', 'ui', 'EditorPanel.jsx'), 'utf8')
 const WIDGETS = readFileSync(resolve(HERE, '..', 'src', 'editor', 'widgets.js'), 'utf8')
+const FOLDER_PICKER = readFileSync(resolve(HERE, '..', 'src', 'ui', 'FolderPicker.jsx'), 'utf8')
+const FOLDER_VIEW = readFileSync(resolve(HERE, '..', 'src', 'ui', 'FolderView.jsx'), 'utf8')
+const GRID = readFileSync(resolve(HERE, '..', 'src', 'ui', 'Grid.jsx'), 'utf8')
 const COLOR_PICKER = readFileSync(resolve(HERE, '..', 'src', 'ui', 'ColorPicker.jsx'), 'utf8')
 const CONFIRM_MODAL = readFileSync(resolve(HERE, '..', 'src', 'ui', 'ConfirmModal.jsx'), 'utf8')
 
@@ -25,9 +29,8 @@ const CONFIRM_MODAL = readFileSync(resolve(HERE, '..', 'src', 'ui', 'ConfirmModa
 // about `.nt-new-note-btn` can't be satisfied by an unrelated rule elsewhere.
 const inBlock = (selector) => new RegExp(`\\${selector}\\s*\\{[^}]*`)
 
-test('accent/danger fills use var(--accent-fg) with no hardcoded white', () => {
-  assert.match(CSS, new RegExp(inBlock('.nt-new-note-btn').source + 'color:\\s*var\\(--accent-fg\\)'), '.nt-new-note-btn foreground is --accent-fg')
-  assert.match(CSS, new RegExp(inBlock('.nt-empty-action').source + 'color:\\s*var\\(--accent-fg\\)'), '.nt-empty-action foreground is --accent-fg')
+test('filled buttons pair a theme fill with its own foreground and no hardcoded white', () => {
+  assert.match(CSS, new RegExp(inBlock('.nt-new-note-btn').source + 'background:\\s*var\\(--strong-fill[^;]*;\\s*color:\\s*var\\(--strong-fg'), '.nt-new-note-btn uses the strong pair')
   assert.match(CSS, new RegExp(inBlock('.nt-modal-confirm').source + 'color:\\s*var\\(--accent-fg\\)'), '.nt-modal-confirm foreground is --accent-fg')
   assert.doesNotMatch(CSS, /color:\s*#f/i, 'no `color: #fff/#ffffff` hardcoded fill foreground remains')
 })
@@ -60,28 +63,29 @@ test('editor markdown lines wrap on narrow screens', () => {
 test('scrollable Notes surfaces keep scrollbars hidden', () => {
   assert.match(CSS, new RegExp(inBlock('.nt-scroll,\\n.nt-attach-strip').source + 'scrollbar-width:\\s*none'), 'main scroll and attachment strip hide Firefox scrollbars')
   assert.match(CSS, /\.nt-scroll::-webkit-scrollbar,\s*\.nt-attach-strip::-webkit-scrollbar\s*\{[^}]*display:\s*none/, 'main scroll and attachment strip hide WebKit scrollbars')
-  assert.match(CSS, new RegExp(inBlock('.nt-editor-actions').source + 'scrollbar-width:\\s*none'), 'editor action rail hides Firefox scrollbar')
-  assert.match(CSS, /\.nt-editor-actions::-webkit-scrollbar\s*\{\s*display:\s*none/, 'editor action rail hides WebKit scrollbar')
+  assert.match(CSS, new RegExp(inBlock('.nt-page-scroll').source + 'scrollbar-width:\\s*none'), 'note page hides Firefox scrollbar')
+  assert.match(CSS, /\.nt-page-scroll::-webkit-scrollbar\s*\{\s*display:\s*none/, 'note page hides WebKit scrollbar')
   assert.match(CSS, new RegExp(inBlock('.nt-cm-host .cm-scroller').source + 'scrollbar-width:\\s*none'), 'CodeMirror scroller hides Firefox scrollbar')
   assert.match(CSS, /\.nt-cm-host \.cm-scroller::-webkit-scrollbar\s*\{\s*display:\s*none/, 'CodeMirror scroller hides WebKit scrollbar')
 })
 
-test('the editor overlay insets for safe areas', () => {
+test('a full-screen note insets for safe areas', () => {
   assert.match(CSS, /--nt-safe-top:\s*var\(--mobius-safe-top,\s*env\(safe-area-inset-top,\s*0px\)\)/, 'shell safe-area token falls back to env()')
-  assert.match(CSS, new RegExp(inBlock('.nt-editor-root').source + 'var\\(--nt-safe-top\\)'), '.nt-editor-root pads for the notch')
-  assert.match(CSS, /\.nt-editor-sheet\s*\{/, '.nt-editor-sheet is the over-grid editor surface')
+  assert.match(CSS, new RegExp(inBlock('.nt-page-cover').source + 'var\\(--nt-safe-top\\)'), 'a covering page pads for the notch')
 })
 
-test('editor opens as a click-out overlay with a single toolbar row', () => {
-  assert.match(EDITOR_PANEL, /className="nt-editor-root"[\s\S]*onClick=\{\(e\) => \{ if \(!inactive && e\.target === e\.currentTarget\) closeEditor\(\) \}\}/, 'backdrop click closes the active editor')
-  assert.match(EDITOR_PANEL, /className="nt-editor-toolbar"[\s\S]*aria-label="Back"[\s\S]*aria-label=\{note\.meta\.pinned \? 'Unpin' : 'Pin'\}/, 'back shares the toolbar row with note actions')
-  assert.doesNotMatch(EDITOR_PANEL, /nt-editor-row[12]/, 'two-row editor toolbar stays removed')
-  assert.doesNotMatch(CSS, /\.nt-editor-row[12]\b/, 'two-row editor toolbar CSS stays removed')
+test('editing happens inside the card tile, not in an overlay', () => {
+  assert.match(GRID, /id === editingId\s*\? <EditorPanel variant="card"/, 'the edited card is swapped for the editor in the same tile')
+  assert.match(EDITOR_PANEL, /document\.addEventListener\('click', onClick\)/, 'a click elsewhere finishes editing')
+  assert.match(CSS, new RegExp(inBlock('.nt-card-dock').source + 'position:\\s*sticky'), 'the card tools stay on screen while writing a long note')
+  assert.doesNotMatch(CSS, /\.nt-tile[^{]*\{[^}]*transform:/, 'tiles are placed without transforms, which sticky positioning ignores')
+  assert.doesNotMatch(EDITOR_PANEL, /nt-editor-root/, 'the overlay editor stays removed')
 })
 
 test('shell Back is wired through the editor save-aware close handler', () => {
-  assert.match(APP, /closeRequestRef=\{editorCloseRef\}/, 'App gives EditorPanel the shell close ref')
+  assert.match(APP, /closeRequestRef: editorCloseRef/, 'App gives EditorPanel the shell close ref')
   assert.match(APP, /const closeEditor = editorCloseRef\.current[\s\S]*closeEditor\(true\)/, 'shell Back invokes the editor close path with shell ownership')
+  assert.match(APP, /mobius\??\.nav/, 'Back entries come from the shell, which owns history for the sandboxed frame')
   assert.match(EDITOR_PANEL, /closeRequestRef\.current = closeEditor/, 'EditorPanel registers its flush-before-close handler')
 })
 
@@ -89,12 +93,12 @@ test('the grid Offline pill exists (SyncPill shape)', () => {
   assert.match(CSS, /\.nt-sync-pill\s*\{/, '.nt-sync-pill is defined')
 })
 
-test('the card grid uses the documented fluid auto-fill tracks', () => {
-  assert.match(
-    CSS,
-    /grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(100%,\s*190px\),\s*1fr\)\)/,
-    'Notes grid uses auto-fill minmax(190px, 1fr)',
-  )
+test('the wall is measured columns that keep reading order in the DOM', () => {
+  const masonry = readFileSync(resolve(HERE, '..', 'src', 'ui', 'Masonry.jsx'), 'utf8')
+  assert.match(masonry, /ids\.map\(\(id\) => \(\s*<Tile key=\{id\}/, 'tiles render in recency order, whatever column they land in')
+  assert.match(masonry, /new ResizeObserver/, 'a growing card repacks its column')
+  assert.match(CSS, /\.nt-masonry\.is-live \.nt-tile\.is-settled \{ transition: top/, 'cards glide only after the reader has acted, not while the wall loads')
+  assert.doesNotMatch(CSS, /\n\.nt-tile[^{]*\{[^}]*transition/, 'no other rule moves tiles')
 })
 
 test('large notebooks defer offscreen card work and non-urgent search rendering', () => {
@@ -112,33 +116,34 @@ test('card visual previews do not leak headings or controls into the accessibili
 })
 
 test('new-note actions stay visible without a footer-obscuring floating overlay', () => {
-  assert.match(APP, /className="nt-new-note-btn"[\s\S]*aria-label="New note"/, 'sticky header exposes New note')
+  assert.match(TOP_BAR, /className="nt-new-note-btn"[\s\S]*aria-label="New note"/, 'sticky header exposes New note')
   assert.match(APP, /className="nt-empty-action"[\s\S]*New note/, 'empty state exposes a direct New note action')
   assert.doesNotMatch(APP, /nt-fab/, 'the overlapping floating action button is removed')
   assert.doesNotMatch(CSS, /\.nt-fab\b/, 'floating action button CSS is removed')
 })
 
 test('search and deletion recovery expose direct reversible actions', () => {
-  assert.match(APP, /aria-label="Clear search"[\s\S]*>Clear<\/button>/, 'search field exposes a one-tap clear control')
+  assert.match(TOP_BAR, /aria-label="Clear search"[\s\S]*>Clear<\/button>/, 'search field exposes a one-tap clear control')
   assert.match(APP, /filtered && \([\s\S]*Clear search/, 'no-results state exposes the same recovery action')
   assert.match(APP, /const undoDelete = useCallback[\s\S]*collection\.update\(meta\.id[\s\S]*item_restored/, 'Undo restores the exact removed note through the collection writer')
   assert.match(APP, /You can undo for a few seconds/, 'delete confirmation names the reversible recovery window')
   assert.match(CSS, /\.ma-toast\s*\{[\s\S]*\.nt-undo-toast/, 'delete recovery uses the canonical in-app toast shape')
 })
 
-test('narrow editor toolbar keeps writing and note actions directly visible', () => {
-  assert.match(EDITOR_PANEL, /aria-label=\{note\.meta\.pinned[\s\S]*aria-label="Attach image or file"[\s\S]*aria-label="Color"/, 'Attach follows Pin before secondary styling controls')
+test('every note action stays directly visible, without a More menu', () => {
+  for (const label of ["'Unpin' : 'Pin'", "'Color'", "'Lock'", 'Move', 'Attach image or file', 'Insert formula', 'Insert heading, list or quote', 'Open as page', "'Delete'"]) {
+    assert.ok(EDITOR_PANEL.includes(label), `${label} is in the editor toolbar`)
+  }
+  for (const label of ["'Unpin' : 'Pin'", 'title="Color"', 'title="Move to folder"', "'Unlock' : 'Lock'", "'Delete'"]) {
+    assert.ok(CARD.includes(label), `${label} is on the card`)
+  }
   assert.match(EDITOR_PANEL, /<input ref=\{attachmentRef\} type="file" name="note-attachment"/, 'one file input accepts both image and file attachments')
-  assert.doesNotMatch(EDITOR_PANEL, /imageRef|fileRef|Insert image|Attach file/, 'separate hidden attachment controls stay removed')
-  assert.match(EDITOR_PANEL, /className="nt-mobile-actions"[\s\S]*aria-label="Attach image or file"[\s\S]*Switch to checklist/, 'mobile keeps only writing actions visible')
-  assert.match(EDITOR_PANEL, /className="nt-mobile-note-options"[\s\S]*'Unpin' : 'Pin'/, 'Pin is directly visible in the mobile note header')
-  assert.match(EDITOR_PANEL, /className="nt-mobile-note-options"[\s\S]*>Color<[\s\S]*'Edit' : 'Read-only'[\s\S]*>Delete</, 'all remaining note actions stay visible without a More menu')
-  assert.doesNotMatch(EDITOR_PANEL, /More note options|NoteOptionsSheet|nt-more-/, 'mobile note actions add no disclosure click')
+  assert.doesNotMatch(EDITOR_PANEL + CARD, /More note options|NoteOptionsSheet|nt-more-/, 'note actions add no disclosure click')
 })
 
-test('hover lift can paint beyond the grid item without clipping', () => {
+test('the faded-out card line never takes clicks meant for the tools', () => {
+  assert.match(CSS, new RegExp(inBlock('.nt-card-meta').source + 'pointer-events:\\s*none'), 'its opacity gives it a stacking order above the tools')
   assert.doesNotMatch(CSS, /content-visibility:\s*auto\s*;/, 'card wrappers do not impose paint containment')
-  assert.match(CSS, /\.nt-card:hover\s*\{[^}]*transform:\s*translateY\(-2px\)/, 'the deliberate hover lift remains')
 })
 
 test('the loading state is a shaped skeleton, not a bare text screen', () => {
@@ -171,12 +176,12 @@ test('popover and dialog advertise implemented ARIA semantics only', () => {
 })
 
 test('visible text inputs carry stable names and autocomplete policy', () => {
-  assert.match(APP, /name="notes-search"[\s\S]*autoComplete="off"/, 'search input has a stable name and autocomplete policy')
+  assert.match(TOP_BAR, /name="notes-search"[\s\S]*autoComplete="off"/, 'search input has a stable name and autocomplete policy')
   assert.match(EDITOR_PANEL, /name="note-title"[\s\S]*autoComplete="off"/, 'title input has a stable name and autocomplete policy')
 })
 
-test('locked notes expose read-only editor and protected delete controls', () => {
-  assert.match(CARD, /title=\{locked \? 'Make editable to delete' : 'Delete'\}[\s\S]*disabled=\{locked\}/, 'read-only cards disable delete with precise recovery copy')
+test('locked notes expose a locked editor and protected delete controls', () => {
+  assert.match(CARD, /title=\{locked \? 'Unlock before deleting' : 'Delete'\}[\s\S]*disabled=\{locked\}/, 'locked cards disable delete with precise recovery copy')
   assert.match(EDITOR_PANEL, /readOnly=\{locked \|\| closing\}/, 'locked or closing editor title is read-only')
   assert.match(EDITOR_PANEL, /<Editor[\s\S]*readOnly=\{locked \|\| closing\}/, 'locked or closing editor body is read-only')
   assert.match(EDITOR, /EditorView\.editable\.of\(!readOnly\)/, 'CodeMirror editable facet follows lock state')
@@ -198,4 +203,12 @@ test('math scanning is cached per document revision and theme ownership stays to
 test('reduced motion preserves static state feedback instead of globally killing motion', () => {
   assert.match(CSS, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.nt-spinner[\s\S]*animation:\s*none/, 'spinner has a deliberate static reduced-motion state')
   assert.doesNotMatch(CSS, /prefers-reduced-motion: reduce\)[\s\S]*\*, \*::before, \*::after/, 'reduced motion is not a global 0.01ms kill')
+})
+
+test('folder controls are named and keyboard reachable', () => {
+  assert.match(FOLDER_PICKER, /role="combobox"[\s\S]*aria-activedescendant/, 'the move picker announces the highlighted folder while typing')
+  assert.match(FOLDER_PICKER, /e\.key === 'ArrowDown'/, 'arrow keys walk the folders')
+  assert.match(FOLDER_VIEW, /aria-expanded=\{open\}/, 'folders announce whether they are open')
+  assert.match(TOP_BAR, /aria-label=\{v\.label\}/, 'the view switch keeps its names when a phone hides the text')
+  assert.match(CSS, new RegExp(inBlock('.nt-folder-query').source + '16px'), 'the picker field is 16px (no iOS zoom-on-focus)')
 })

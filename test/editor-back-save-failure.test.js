@@ -40,7 +40,7 @@ before(async () => {
   await bundleForRender({
     entry: resolve(ROOT, 'src/ui/EditorPanel.jsx'),
     outfile: BUNDLE,
-    stubs: [{ match: /(Editor|ColorPicker|icons)\.jsx$/, code: STUB }],
+    stubs: [{ match: /(Editor|ColorPicker|FolderPicker|icons)\.jsx$/, code: STUB }],
     // Any other bare library specifier is stubbed for this render-only test.
     stubBareImports: STUB,
   })
@@ -160,10 +160,10 @@ test('Escape closes from CodeMirror even when the editor consumed the key first'
   let backCalls = 0
   const p = { ...props(() => Promise.resolve({ durability: 'synced' }), () => { backCalls++ }), forceSave: false }
   shim.mount(() => EditorPanel(p))
-  const dialog = findSafe((n) => n.props && n.props.role === 'dialog')
-  assert.ok(dialog && typeof dialog.props.onKeyDown === 'function')
+  const page = findSafe((n) => n.type === 'section' && typeof n.props.onKeyDown === 'function')
+  assert.ok(page, 'the note surface handles its own keys')
 
-  dialog.props.onKeyDown({
+  page.props.onKeyDown({
     key: 'Escape',
     defaultPrevented: true,
     preventDefault() {},
@@ -171,6 +171,41 @@ test('Escape closes from CodeMirror even when the editor consumed the key first'
   })
   await Promise.resolve()
   await Promise.resolve()
-  assert.equal(backCalls, 1, 'modal Escape wins over CodeMirror key handling')
+  assert.equal(backCalls, 1, 'Escape wins over CodeMirror key handling')
+  shim.unmount()
+})
+
+function clickDone() {
+  const btn = findSafe((n) => n.type === 'button' && n.children === 'Done')
+  assert.ok(btn, 'an edited card shows Done')
+  return btn.props.onClick()
+}
+
+test('an edited card stays open when its save is refused, and closes when it lands', async () => {
+  let backCalls = 0
+  const refused = () => Promise.reject(Object.assign(new Error('refused'), { name: 'DurableWriteError', code: 'dead_letter' }))
+  const failing = { ...props(refused, () => { backCalls++ }), variant: 'card' }
+  shim.mount(() => EditorPanel(failing))
+  await clickDone()
+  assert.equal(backCalls, 0, 'Done must not hide text that was not saved')
+  shim.unmount()
+
+  const landing = { ...props(() => Promise.resolve({ durability: 'synced' }), () => { backCalls++ }), variant: 'card' }
+  shim.mount(() => EditorPanel(landing))
+  await clickDone()
+  assert.equal(backCalls, 1)
+  shim.unmount()
+})
+
+test('leaving for another note reports whether this one could be left', async () => {
+  const closeRequestRef = { current: null }
+  const refused = { ...props(() => Promise.reject(new Error('refused')), () => {}), closeRequestRef }
+  shim.mount(() => EditorPanel(refused))
+  assert.equal(await closeRequestRef.current(false, true), false, 'the next note must wait')
+  shim.unmount()
+
+  const landed = { ...props(() => Promise.resolve({ durability: 'queued' }), () => {}), closeRequestRef }
+  shim.mount(() => EditorPanel(landed))
+  assert.equal(await closeRequestRef.current(false, true), true)
   shim.unmount()
 })
