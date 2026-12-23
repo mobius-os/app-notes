@@ -50,6 +50,14 @@ export function useMemo(fn, deps) {
 }
 export function useCallback(fn, deps) { return useMemo(() => fn, deps) }
 export function useDeferredValue(value) { return useMemo(() => value, [value]) }
+export function useReducer(reducer, init) {
+  const [state, set] = useState(init)
+  return [state, (action) => set((prev) => reducer(prev, action))]
+}
+export function useImperativeHandle(ref, create, deps) {
+  useEffect(() => { if (ref) ref.current = create() }, deps)
+}
+export function useId() { const i = hi++; return `id-${i}` }
 export function memo(component) { return component }
 export function useEffect(fn, deps) {
   const i = hi++
@@ -60,6 +68,8 @@ export function useEffect(fn, deps) {
     slot.hasEffect = true
   }
 }
+
+export const useLayoutEffect = useEffect
 
 // jsx-runtime: build a plain element record { type, props, children }.
 function makeEl(type, props) {

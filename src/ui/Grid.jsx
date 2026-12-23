@@ -1,40 +1,39 @@
-// Responsive grid of note cards. Fixed card tracks keep the home view boxy and
-// scannable while still wrapping down to one column on narrow phones.
-// Pinned notes get their own section above the rest.
-import Card from './Card.jsx'
+// The wall: every note, newest first, packed into columns. Pinned notes get
+// their own section on top. The card being edited is swapped for the editor in
+// the same tile, so editing happens in place and in the same column.
 import { memo } from 'react'
+import Card from './Card.jsx'
+import EditorPanel from './EditorPanel.jsx'
+import Masonry from './Masonry.jsx'
+import { folderById } from '../lib/folders.js'
+import { wallSections } from '../lib/visible.js'
 
-function Grid({ notes, onOpen, onPin, onColor, onLock, onDelete, resolveAttachment }) {
-  const pinned = notes.filter((n) => n.meta.pinned)
-  const others = notes.filter((n) => !n.meta.pinned)
+function Grid({ notes, hold, editor, folders, ...cardActions }) {
+  const editingId = editor ? editor.note.meta.id : null
+  const { pinned, others } = wallSections(notes, hold)
 
-  const header = (txt, count) => (
-    <h2 className="nt-section-head">
-      <span>{txt}</span>
-      <span className="nt-section-count">· {count}</span>
-    </h2>
-  )
-  const cards = (list) => (
-    <div className="nt-cards">
-      {list.map((n) => (
-        <Card
-          key={n.meta.id}
-          note={n}
-          onOpen={onOpen}
-          onPin={onPin}
-          onColor={onColor}
-          onLock={onLock}
-          onDelete={onDelete}
-          resolveAttachment={resolveAttachment}
-        />
-      ))}
-    </div>
-  )
+  const wall = (list) => {
+    const byId = new Map(list.map((n) => [n.meta.id, n]))
+    return (
+      <Masonry
+        ids={list.map((n) => n.meta.id)}
+        editingId={editingId}
+        renderItem={(id) => (id === editingId
+          ? <EditorPanel variant="card" {...editor} />
+          : <Card
+              note={byId.get(id)}
+              folderName={folderById(folders, byId.get(id).meta.folder)?.name || ''}
+              folders={folders}
+              {...cardActions}
+            />)}
+      />
+    )
+  }
 
   return (
     <div className="nt-grid-wrap">
-      {pinned.length > 0 && <section className="nt-section">{header('Pinned', pinned.length)}{cards(pinned)}</section>}
-      {others.length > 0 && <section>{header('All notes', others.length)}{cards(others)}</section>}
+      {pinned.length > 0 && <section className="nt-section"><h2 className="nt-section-head">Pinned</h2>{wall(pinned)}</section>}
+      {others.length > 0 && <section className="nt-section">{pinned.length > 0 && <h2 className="nt-section-head">Others</h2>}{wall(others)}</section>}
     </div>
   )
 }
