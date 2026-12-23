@@ -276,6 +276,18 @@ export function makeNoteCollection() {
     }
   }
 
+  // An online read skips this device's own unsent write, and saving on top of that read
+  // would replace it. So that write goes first; if it can't, the change is refused.
+  async function readSettled(id, path) {
+    for (let sent = false; ; sent = true) {
+      const read = await readCurrent(id, path)
+      if (!read.conditional || read.offline) return read
+      if (JSON.stringify(await S().get(path)) === JSON.stringify(read.current)) return read
+      if (sent) throw new Error('an earlier change to this note is still syncing')
+      await S()._drain?.() // on its own, the runtime waits for a wake-up or another write
+    }
+  }
+
   // Resolves with the durableWrite result ({ durability: 'synced'|'queued', ... }) and
   // the document that was written; rejects DurableWriteError when the server
   // dead-letters the write (the UI surfaces it; the edit is NOT marked saved).
@@ -301,15 +313,7 @@ export function makeNoteCollection() {
   function change(id, fn) {
     const path = primaryPath(id)
     return withChain(path, async () => {
-      const { current, ...condition } = await readCurrent(id, path)
-      if (condition.conditional && !condition.offline) {
-        // An online read skips this device's own unsent write, and saving on top of
-        // that read would replace it.
-        const local = await S().get(path)
-        if (JSON.stringify(local) !== JSON.stringify(current)) {
-          throw new Error('an earlier change to this note is still syncing')
-        }
-      }
+      const { current, ...condition } = await readSettled(id, path)
       if (!current) return null
       return save(id, path, await fn({ meta: current.meta, body: current.body ?? '' }), condition)
     })

@@ -669,6 +669,7 @@ export default function App({ appId }) {
     const shown = await ensureAuthoritative(id)
     if (!shown) return
     const { body: newBody, ...patch } = change(shown)
+    const what = Object.keys(patch).join() // which kind of change an error is about
     const changed = (n) => ({ meta: { ...n.meta, ...patch }, body: newBody ?? n.body })
     const next = { ...shown, ...changed(shown) }
     if (await contentHash(next.meta, next.body) === await contentHash(shown.meta, shown.body)) return
@@ -683,12 +684,12 @@ export default function App({ appId }) {
         return { meta: { ...stamped, content_hash: await contentHash(stamped, body) }, body }
       })
       settle(saved && { ...next, ...saved.value }) // null: deleted elsewhere, so the card goes too
-      setSaveError((e) => (e && e.id === id ? null : e))
+      setSaveError((e) => (e && e.id === id && e.what === what ? null : e))
       if (saved) window.mobius?.signal?.('item_updated', { type: next.meta.type || 'note', durability: saved.result?.durability })
     } catch (err) {
       window.mobius?.signal?.('error', { message: err?.message ?? 'save failed', source: 'changeNote' })
       settle((await collection.load(id).catch(() => null)) || shown)
-      setSaveError({ id, message: 'Could not save that change. Try again.' })
+      setSaveError({ id, what, message: 'Could not save that change. Try again.' })
       throw err
     }
   }, [collection, ensureAuthoritative, setNotesNow, upsert])

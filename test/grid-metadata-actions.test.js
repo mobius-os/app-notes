@@ -108,7 +108,11 @@ async function mountWith(seed) {
   const { server } = freshEnv()
   for (const [id, body] of seed) server.seed(notePath(id), note(id, body))
   const payload = Buffer.from(JSON.stringify({ scope: 'app', app_id: '1', rev: '1' })).toString('base64url')
-  storage = makeStorage({ appId: '1', getToken: async () => `header.${payload}.signature` })
+  storage = makeStorage({
+    appId: '1',
+    getToken: async () => `header.${payload}.signature`,
+    isOnline: () => window.mobius.online,
+  })
   window.mobius = {
     storage, online: true, signal() {},
     runtimeFeatures: { authoritativeVersionedReads: true },
@@ -169,9 +173,34 @@ test('a refused change is taken back, and a later change does not bring it along
 
   globalThis.fetch = fetch
   gridEl().props.onColor('a', 'blue')
-  await until(() => server.serverValue(path).meta.color === 'blue' && !banner(), 'the next change is saved')
+  await until(() => server.serverValue(path).meta.color === 'blue', 'the next change is saved')
+  await flush()
   assert.equal(server.serverValue(path).meta.pinned, false)
   assert.equal(card('a').meta.pinned, false)
+  assert.equal(banner(), true, 'the refused pin is still reported')
+
+  gridEl().props.onPin('a')
+  await until(() => !banner(), 'pinning again clears the report')
+  assert.equal(server.serverValue(path).meta.pinned, true)
+})
+
+test('a change made after Möbius comes back sends the earlier offline change first', { skip }, async () => {
+  const server = await mountWith([['a', 'body']])
+  const path = notePath('a')
+  await storage.getWithVersion(path)
+  window.mobius.online = false
+  gridEl().props.onPin('a')
+  await until(() => card('a').meta.pinned, 'the card is pinned')
+  await flush()
+  assert.equal(server.serverValue(path).meta.pinned, false, 'not sent yet')
+
+  window.mobius.online = true // the shell's own verdict: no browser event wakes the queue
+  gridEl().props.onColor('a', 'blue')
+  await until(() => server.serverValue(path).meta.color === 'blue', 'the new change is saved')
+  assert.equal(server.serverValue(path).meta.pinned, true)
+  await flush()
+  assert.equal(banner(), false)
+  assert.deepEqual([card('a').meta.pinned, card('a').meta.color], [true, 'blue'])
 })
 
 test('two quick changes to one card are both kept', { skip }, async () => {
