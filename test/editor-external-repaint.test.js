@@ -32,7 +32,7 @@ before(async () => {
   await bundleForRender({
     entry: resolve(ROOT, 'src/ui/EditorPanel.jsx'),
     outfile: BUNDLE,
-    stubs: [{ match: /(Editor|ColorPicker|icons)\.jsx$/, code: STUB }],
+    stubs: [{ match: /(Editor|ColorPicker|FolderPicker|icons)\.jsx$/, code: STUB }],
     stubBareImports: STUB,
   })
   if (!globalThis.document) globalThis.document = { addEventListener() {}, removeEventListener() {}, visibilityState: 'visible' }
@@ -145,6 +145,23 @@ test('open-editor color changes persist the live CodeMirror body', async () => {
   assert.ok(saves.length >= 1, 'color action saved')
   assert.equal(saves[saves.length - 1].meta.color, 'moss')
   assert.equal(saves[saves.length - 1].body, 'live unsaved body')
+  shim.unmount()
+})
+
+test('moving the open note from outside its editor keeps the unsaved text', async () => {
+  const saves = []
+  const onSave = (meta, body) => { saves.push({ meta, body }); return Promise.resolve() }
+  const actionsRef = { current: null }
+  const note0 = { meta: { id: 'n4', title: 'T', type: 'note', color: null, pinned: false, attachments: [] }, body: 'old body' }
+  mountWithNote(note0, onSave, { actionsRef })
+  editorEl().props.viewRef.current = { state: { doc: { toString: () => 'live unsaved body' } } }
+
+  await actionsRef.current.save()
+  assert.equal(saves.at(-1).body, 'live unsaved body', 'the app can save the open note before its editor is replaced')
+  actionsRef.current.moveTo('f1')
+  await tick()
+  assert.equal(saves.at(-1).meta.folder, 'f1')
+  assert.equal(saves.at(-1).body, 'live unsaved body')
   shim.unmount()
 })
 

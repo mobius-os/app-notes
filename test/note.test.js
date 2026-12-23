@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert'
 import {sha256Hex} from '../src/lib/hash.js'
-import {contentHash, newNote, bumpRev, isBlankNote} from '../src/lib/note.js'
+import {contentHash, newNote, bumpRev, isBlankNote, sameWriting} from '../src/lib/note.js'
 import {
   attachmentPath,
   extFromType,
@@ -303,4 +303,19 @@ test('fileChipMarkdown differs from an image ref (a link, not an embed)', () => 
   assert.equal(chip, '[report.pdf](attachments/cafe.pdf)')
   // It must NOT be the image-embed form.
   assert.ok(!chip.startsWith('!'))
+})
+
+test('moving a note is a real change, but notes without a folder keep their old hash', async () => {
+  const meta = { title: 'T', type: 'note', color: null, pinned: false, attachments: [] }
+  const loose = await contentHash(meta, 'b')
+  assert.equal(await contentHash({ ...meta, folder: null }, 'b'), loose, 'no rewrite of notes saved before folders existed')
+  assert.notEqual(await contentHash({ ...meta, folder: 'work' }, 'b'), loose)
+})
+
+test('only writing counts as an edit: pin, color, lock and folder do not', () => {
+  const base = { meta: { title: 'T', type: 'note', attachments: [] }, body: 'b' }
+  const tidy = { ...base, meta: { ...base.meta, pinned: true, color: 'moss', locked: true, folder: 'work' } }
+  assert.equal(sameWriting(base, tidy), true)
+  assert.equal(sameWriting(base, { ...base, body: 'c' }), false)
+  assert.equal(sameWriting(base, { ...base, meta: { ...base.meta, title: 'U' } }), false)
 })

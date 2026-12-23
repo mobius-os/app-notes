@@ -1,5 +1,5 @@
 // The derived grid index: a small projection of every note (id, title,
-// snippet, pinned, locked, color, updated) so the home grid loads fast without parsing
+// snippet, pinned, locked, color, folder, updated) so the home grid loads fast without parsing
 // every note body. It is STRICTLY DERIVED from `notes/*.md` — never merged,
 // never authoritative. If `index.json` is ever stale or conflicting, discard it
 // and `rebuildFromFiles` (DESIGN §5, plan Task C5). Pure functions, no IO.
@@ -45,6 +45,7 @@ function toEntry({meta, body}) {
     color: meta.color ?? null,
     type: meta.type ?? 'note',
     updated: meta.updated,
+    ...(meta.folder ? {folder: meta.folder} : {}),
   }
 }
 
@@ -99,6 +100,7 @@ export function notesFromIndex(index) {
         color: e.color ?? null,
         type: e.type ?? 'note',
         updated: e.updated,
+        ...(e.folder ? {folder: e.folder} : {}),
       },
       body: e.snippet ?? '',
       placeholder: true,

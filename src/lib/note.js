@@ -35,6 +35,7 @@ function normalize(meta, body) {
     attachments: Array.isArray(meta.attachments) ? meta.attachments : [],
     type: meta.type ?? 'note',
     archived: meta.archived ?? false,
+    folder: meta.folder || null,
   }
 }
 
@@ -42,7 +43,7 @@ export async function contentHash(meta, body) {
   const canonical = normalize(meta, body)
   // Fixed key order: build the JSON from an explicit field list, not from
   // Object.keys, so reordering the input meta can never change the digest.
-  const json = JSON.stringify([
+  const fields = [
     canonical.title,
     canonical.body,
     canonical.pinned,
@@ -52,8 +53,21 @@ export async function contentHash(meta, body) {
     canonical.attachments,
     canonical.type,
     canonical.archived,
-  ])
-  return sha256Hex(json)
+  ]
+  // `folder` came later: it joins the digest only when set, so every hash stored
+  // before folders existed stays valid.
+  if (canonical.folder) fields.push(canonical.folder)
+  return sha256Hex(JSON.stringify(fields))
+}
+
+// Did the owner's writing change, as opposed to how the note is organised? Pin,
+// color, lock and folder changes are saved but must not make an old note look
+// freshly edited, because the wall is sorted by `updated`.
+export function sameWriting(a, b) {
+  const x = normalize(a.meta, a.body)
+  const y = normalize(b.meta, b.body)
+  return x.title === y.title && x.body === y.body && x.type === y.type
+    && JSON.stringify(x.attachments) === JSON.stringify(y.attachments)
 }
 
 function nowIso() {
@@ -65,7 +79,7 @@ function nowIso() {
 // `type` defaults to 'note'; pass 'checklist' to start in checklist mode.
 // No `tags`/`archived` — those features are gone; normalize() defaults keep
 // the content hash identical to the explicit-default form legacy notes carry.
-export function newNote({title, type} = {}) {
+export function newNote({title, type, folder} = {}) {
   const ts = nowIso()
   return {
     id: globalThis.crypto.randomUUID(),
@@ -79,6 +93,7 @@ export function newNote({title, type} = {}) {
     mobius_rev: 1,
     parent_rev: 0,
     attachments: [],
+    ...(folder ? {folder} : {}),
   }
 }
 
