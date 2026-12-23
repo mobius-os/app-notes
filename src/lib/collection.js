@@ -15,6 +15,7 @@
 // for updater callbacks. It is bookkeeping only; it is not a merge ancestor.
 
 import { notePath, legacyPath } from './note-doc.js'
+import { isLegacyImportConflict } from './migrate.js'
 
 const S = () => window.mobius.storage
 const READ_BATCH_SIZE = 8
@@ -125,6 +126,9 @@ export function makeNoteCollection() {
         const mine = conflict?.refusedValue
         if (!/^notes\/[^/]+\.json$/.test(String(conflict?.path || ''))
             || !mine?.meta?.id || !conflict?.writeId) return false
+        // A refused legacy import is already resolved: the existing note won
+        // and migrateNote kept the .md. Copying it would duplicate the note.
+        if (isLegacyImportConflict(conflict)) return true
         const key = String(conflict.writeId)
         if (recoveriesInFlight.has(key)) return recoveriesInFlight.get(key)
         const task = (async () => {

@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path'
 if (!globalThis.crypto) globalThis.crypto = webcrypto
 import { makeMockStorage, DurableWriteError } from './mobius-storage-mock.mjs'
 import { makeNoteCollection } from '../src/lib/collection.js'
+import { migrateNote } from '../src/lib/migrate.js'
 import { notePath } from '../src/lib/note-doc.js'
 
 // The collection is the storage glue that replaced the shadow outbox + seq-CAS
@@ -867,3 +868,32 @@ for (const writer of ['collection', 'editor runtime']) {
     })
   }
 }
+
+test('a refused legacy import is acknowledged without a recovery note', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    let conflictHandler = null
+    h.storage.onConflict = (cb) => { conflictHandler = cb; return () => { conflictHandler = null } }
+    const c = makeNoteCollection()
+    h.seed('notes/shared.md', '---\nid: shared\n---\nlegacy body', 'text')
+    let refused = null
+    const writes = []
+    h.storage.durableWrite = async (path, value, options) => {
+      if (!refused) {
+        refused = { path, status: 412, writeId: 'legacy-import', ifNoneMatch: true, refusedValue: value, conflictContext: options.conflictContext }
+        throw new DurableWriteError('exists', { code: 'conflict', status: 412 })
+      }
+      writes.push(path)
+      return { durability: 'synced' }
+    }
+    assert.equal(await migrateNote('shared'), 'deferred')
+
+    assert.equal(await conflictHandler(refused), true, 'the existing note won; nothing is left to recover')
+    assert.deepEqual(writes, [])
+    assert.ok(h.server.has('notes/shared.md'), 'the legacy source stays')
+
+    assert.equal(await conflictHandler({ ...refused, writeId: 'edit', conflictContext: null }), true)
+    assert.equal(writes.length, 1, 'a refused edit still gets its recovery copy')
+    c.destroy()
+  })
+})

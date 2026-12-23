@@ -138,9 +138,13 @@ the only state that renders “No notes yet.”
 
 ## 8. Legacy migration and path compatibility
 
-Startup migrates legacy `notes/<id>.md` records to JSON. The Markdown file is
-removed only after the JSON write is server-confirmed; queued or refused writes
-leave it intact for retry.
+Startup migrates legacy `notes/<id>.md` records to JSON with a create-only
+write, so an existing note always wins. The Markdown file is removed only after
+the JSON write is server-confirmed; queued or refused writes leave it intact for
+retry, and a refused import is not turned into a recovered-edit copy. The old
+format never escaped quotes a person typed, so some headers have two readings
+(`title: "a"` is either the title `a` or the title `"a"`). Such a note is imported
+with the likelier reading and its Markdown file is kept as the exact source.
 
 The collection remembers actual storage paths and tolerates historical records
 whose filename and `meta.id` disagree. Deletion removes the remembered JSON path,

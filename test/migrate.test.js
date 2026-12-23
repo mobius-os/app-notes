@@ -192,3 +192,87 @@ test('(mock fidelity) a forced set() LIES: returns synced but does not persist s
   // Server is unchanged; the optimistic value is not effective.
   assert.equal((await h.storage.get('notes/keep.json')).body, 'old')
 })
+
+test('migration defers on a failed destination read instead of replacing newer work', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.seed('notes/a.md', md('a', 'old'), 'text')
+    h.seed(notePath('a'), { meta: { id: 'a' }, body: 'new' }, 'json')
+    h.storage.get = async () => { throw new Error('read unavailable') }
+    assert.equal(await migrateNote('a'), 'deferred')
+    assert.equal(h.server.get(notePath('a')).value.body, 'new')
+    assert.ok(h.server.has('notes/a.md'))
+  })
+})
+
+test('migration leaves a destination with a different internal note id intact', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.seed('notes/a.md', md('a', 'old'), 'text')
+    h.seed(notePath('a'), { meta: { id: 'other' }, body: 'different note' }, 'json')
+    assert.equal(await migrateNote('a'), 'deferred')
+    assert.equal(h.server.get(notePath('a')).value.body, 'different note')
+    assert.ok(h.server.has('notes/a.md'))
+  })
+})
+
+test('a concurrent destination create wins over the legacy import', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.seed('notes/a.md', md('a', 'old'), 'text')
+    const write = h.storage.durableWrite
+    h.storage.durableWrite = async (path, value, options) => {
+      h.seed(path, { meta: { id: 'a' }, body: 'new' }, 'json')
+      if (options.ifNoneMatch) h.forceDeadLetter(path, 412)
+      return write(path, value, options)
+    }
+    assert.equal(await migrateNote('a'), 'deferred')
+    assert.equal(h.server.get(notePath('a')).value.body, 'new')
+    assert.ok(h.server.has('notes/a.md'))
+  })
+})
+
+test('Windows line endings in legacy headers do not hide the note or change its body', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    const body = 'first\r\n---\r\nsecond\r\n'
+    h.seed('notes/a.md', '---\r\nid: a\r\n---\r\n' + body, 'text')
+    assert.equal(await migrateNote('a'), 'migrated')
+    assert.equal(h.server.get(notePath('a')).value.body, body)
+    assert.ok(h.server.has('notes/a.md'), 'not something the old app wrote, so the original is kept')
+  })
+})
+
+test('a legacy title of typed backslash text imports literally and keeps its source', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.seed('notes/a.md', md('a', 'body', { title: '"release\\u002dnotes"' }), 'text')
+    assert.equal(await migrateNote('a'), 'migrated')
+    assert.equal(h.server.get(notePath('a')).value.meta.title, 'release\\u002dnotes')
+    assert.ok(h.server.has('notes/a.md'), 'the ambiguous source is not discarded after a guess')
+  })
+})
+
+test('a legacy title the writer JSON-escaped imports exactly and retires its source', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    const title = 'Review: "first"\tvs "second"'
+    h.seed('notes/a.md', md('a', 'body', { title, tags: ['draft', 'east'] }), 'text')
+    assert.equal(await migrateNote('a'), 'migrated')
+    const { meta } = h.server.get(notePath('a')).value
+    assert.equal(meta.title, title)
+    assert.deepStrictEqual(meta.tags, ['draft', 'east'])
+    assert.equal(h.server.has('notes/a.md'), false)
+  })
+})
+
+test('a listed replacement that no longer exists does not stop the import', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.seed('notes/a.md', md('a', 'body'), 'text')
+    // A last-known listing can still name a file the server has since lost.
+    h.storage.list = async () => ['a.json', 'a.md'].map((name) => ({ name, path: `notes/${name}`, type: 'file' }))
+    assert.deepEqual(await migrateLegacyNotes(), [['a', 'migrated']])
+    assert.equal(h.server.get(notePath('a')).value.body, 'body')
+  })
+})

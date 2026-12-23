@@ -19,9 +19,13 @@ function parseScalar(raw) {
   if (s === 'true') return true
   if (s === 'false') return false
   if (s === 'null' || s === '~') return null
-  // Quoted string: strip the quotes, no escape processing needed for our values.
-  if ((s[0] === '"' && s[s.length - 1] === '"') ||
-      (s[0] === "'" && s[s.length - 1] === "'")) {
+  if (s.length > 1 && (s[0] === '"' || s[0] === "'") && s[s.length - 1] === s[0]) {
+    // The writer quotes with JSON.stringify. Decode only text it would really have
+    // quoted that way; any other quoted text just loses its outer quotes.
+    try {
+      const decoded = JSON.parse(s)
+      if (serializeScalar(decoded) === s) return decoded
+    } catch {}
     return s.slice(1, -1)
   }
   // Number: only when the whole token is numeric (so `2026-06-03…` stays a string).
@@ -29,12 +33,24 @@ function parseScalar(raw) {
   return s
 }
 
+// Split a flow array at its commas. Only a complete double-quoted element protects
+// the commas inside it, because that is the only quoting the writer ever adds.
+function splitFlowArray(inner) {
+  const tokens = []
+  for (let rest = inner; ;) {
+    const [token] = /^\s*"(?:[^"\\]|\\.)*"\s*(?=,|$)/.exec(rest) || /^[^,]*/.exec(rest)
+    tokens.push(token)
+    if (token.length === rest.length) return tokens
+    rest = rest.slice(token.length + 1)
+  }
+}
+
 function parseValue(raw) {
   const s = raw.trim()
   if (s[0] === '[' && s[s.length - 1] === ']') {
     const inner = s.slice(1, -1).trim()
     if (inner === '') return []
-    return inner.split(',').map((el) => parseScalar(el))
+    return splitFlowArray(inner).map(parseScalar)
   }
   return parseScalar(s)
 }
@@ -44,14 +60,14 @@ function parseValue(raw) {
 // frontmatter, and the first subsequent lone `---` closes it.
 export function parseFrontmatter(md) {
   const text = String(md)
-  if (!text.startsWith(FENCE + '\n') && text !== FENCE) {
+  if (!text.startsWith('---\n') && !text.startsWith('---\r\n')) {
     return {meta: {}, body: text}
   }
   const lines = text.split('\n')
   // lines[0] is the opening fence. Find the closing fence.
   let close = -1
   for (let i = 1; i < lines.length; i++) {
-    if (lines[i] === FENCE) {
+    if (lines[i] === FENCE || lines[i] === FENCE + '\r') {
       close = i
       break
     }
@@ -119,4 +135,16 @@ export function serializeNote(meta, body) {
   const keys = orderedKeys(meta)
   const yaml = keys.map((k) => `${k}: ${serializeValue(meta[k])}`).join('\n')
   return `${FENCE}\n${yaml}\n${FENCE}\n${String(body)}`
+}
+
+// Is `text` certain to mean exactly these values? Writing them back must give the
+// same bytes, and no quote may be open to a second reading: the writer never escaped
+// a title typed as `"a"`, so it looks just like one it quoted itself. An empty value is
+// taken at face value: `""` is every untitled note, not a title of two quote marks.
+export function isExactSource(text, {meta, body}) {
+  return serializeNote(meta, body) === text && Object.values(meta).every((value) => {
+    const token = serializeValue(value)
+    if (Array.isArray(value)) return !/["']/.test(token)
+    return value === '' || token === String(value) || serializeScalar(token) !== token
+  })
 }
