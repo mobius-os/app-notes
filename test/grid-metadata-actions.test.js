@@ -1,8 +1,8 @@
-// Closed-note pin/color/lock from the grid, exercised through the WHOLE App over
+// Changes made on a note's card (pin, color, lock, a ticked item), exercised through the WHOLE App over
 // the real platform storage runtime and a simulated server. The grid's copy of
-// a note can be older than the server's: metadata actions must apply to the
-// document read inside the conditional update, not re-send the grid's body,
-// and must not recreate a note that was deleted elsewhere.
+// a note can be older than the server's: a change must apply to the document read
+// inside the conditional update, not re-send the grid's body, must not recreate a
+// note that was deleted elsewhere, and must be taken back when it is refused.
 
 import { test, before, after } from 'node:test'
 import assert from 'node:assert'
@@ -57,17 +57,29 @@ async function flush(n = 16) {
   for (let i = 0; i < n; i++) { await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)) }
 }
 
-function gridEl(root = shim.tree()) {
+function findEl(match, root = shim.tree()) {
   const stack = [root]; const seen = new Set()
   while (stack.length) {
     const n = stack.pop()
     if (n == null || typeof n !== 'object' || seen.has(n)) continue
     seen.add(n)
     if (Array.isArray(n)) { stack.push(...n); continue }
-    if (n.props && Array.isArray(n.props.notes) && typeof n.props.onPin === 'function') return n
+    if (n.props && match(n.props)) return n
     if (n.children !== undefined) stack.push(n.children)
   }
   return null
+}
+
+const gridEl = () => findEl((props) => Array.isArray(props.notes) && typeof props.onPin === 'function')
+const card = (id) => gridEl().props.notes.find((n) => n.meta.id === id)
+const banner = () => !!findEl((props) => props.className === 'nt-save-err')
+
+async function until(check, message) {
+  for (let i = 0; i < 100; i++) {
+    if (check()) return
+    await flush(2)
+  }
+  assert.fail(`timed out: ${message}`)
 }
 
 const note = (id, body) => ({
@@ -119,16 +131,15 @@ for (const [action, run, field, expected] of [
     newer.meta.mobius_rev = 2
     server.seed(path, newer)
 
-    await run(gridEl(), 'a')
-    await flush()
+    run(gridEl(), 'a')
+    await until(() => card('a').body === newer.body, 'the card shows the document that was saved')
 
     const saved = server.serverValue(path)
     assert.equal(saved.body, 'newer body from another device', 'the stale grid body was not written back')
     assert.equal(saved.meta[field], expected)
     assert.equal(saved.meta.mobius_rev, 3, 'the revision advances from the document that was read')
-    const card = gridEl().props.notes.find((n) => n.meta.id === 'a')
-    assert.equal(card.body, 'newer body from another device', 'the card shows the document that was saved')
-    assert.equal(card.meta[field], expected)
+    assert.equal(saved.meta.updated, newer.meta.updated, 'organising a note does not make it look freshly edited')
+    assert.equal(card('a').meta[field], expected)
   })
 }
 
@@ -137,10 +148,52 @@ test('a pin on a card whose note was deleted elsewhere removes the card instead 
   await server.fetch(`/api/storage/apps/1/${notePath('gone')}`, { method: 'DELETE' })
   assert.equal(server.serverHas(notePath('gone')), false)
 
-  await gridEl().props.onPin('gone')
-  await flush()
+  gridEl().props.onPin('gone')
+  await until(() => !card('gone'), 'the stale card left the grid')
 
   assert.equal(server.serverHas(notePath('gone')), false, 'the deleted note was not recreated')
   assert.equal(await storage.pendingCount(), 0, 'nothing was queued to recreate it later')
   assert.deepEqual(gridEl().props.notes.map((n) => n.meta.id), ['keep'], 'only the stale card left the grid')
+})
+
+test('a refused change is taken back, and a later change does not bring it along', { skip }, async () => {
+  const server = await mountWith([['a', 'body']])
+  const path = notePath('a')
+  const { fetch } = globalThis
+  globalThis.fetch = async (url, init = {}) => (url.endsWith(path) && (init.method || 'GET') === 'GET'
+    ? { ok: false, status: 503, headers: { get: () => null } }
+    : fetch(url, init))
+  gridEl().props.onPin('a')
+  await until(banner, 'the refusal is reported')
+  assert.equal(card('a').meta.pinned, false, 'the card shows what is stored')
+
+  globalThis.fetch = fetch
+  gridEl().props.onColor('a', 'blue')
+  await until(() => server.serverValue(path).meta.color === 'blue' && !banner(), 'the next change is saved')
+  assert.equal(server.serverValue(path).meta.pinned, false)
+  assert.equal(card('a').meta.pinned, false)
+})
+
+test('two quick changes to one card are both kept', { skip }, async () => {
+  const server = await mountWith([['a', 'body']])
+  gridEl().props.onPin('a')
+  gridEl().props.onColor('a', 'blue')
+  await until(() => server.serverValue(notePath('a')).meta.color === 'blue', 'both changes are saved')
+  await flush()
+  assert.equal(server.serverValue(notePath('a')).meta.pinned, true)
+  assert.deepEqual([card('a').meta.pinned, card('a').meta.color], [true, 'blue'])
+})
+
+test('ticking an item on a stale card never overwrites newer text', { skip }, async () => {
+  const server = await mountWith([['a', '- [ ] milk']])
+  const path = notePath('a')
+  server.seed(path, note('a', '- [ ] milk\n- [ ] eggs'))
+  gridEl().props.onEditBody('a', '- [x] milk')
+  await until(banner, 'the refusal is reported')
+  assert.equal(server.serverValue(path).body, '- [ ] milk\n- [ ] eggs')
+  assert.equal(card('a').body, '- [ ] milk\n- [ ] eggs', 'the card now shows the newer text')
+
+  gridEl().props.onEditBody('a', '- [x] milk\n- [ ] eggs')
+  await until(() => server.serverValue(path).body.startsWith('- [x]'), 'the tick is saved')
+  assert.notEqual(server.serverValue(path).meta.updated, note('a').meta.updated, 'a tick is an edit')
 })

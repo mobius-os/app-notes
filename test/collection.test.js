@@ -534,6 +534,7 @@ test('a metadata-only re-list reads runtime bodies even when listing stamps are 
 
     gets.length = 0
     await c.update('a', () => note('a', 'edited here'))
+    gets.length = 0
     const afterWrite = await c.list()
     assert.deepEqual(gets.sort(), ['notes/a.json', 'notes/b.json'])
     assert.equal(afterWrite.find((n) => n.meta.id === 'a').body, 'edited here')
@@ -755,6 +756,162 @@ test('runtime revalidation recovers a large stale listed body and preserves queu
   assert.equal(server.serverHas(path), true)
 })
 
+test('a failed version read cannot turn a closed-note edit into an unconditional overwrite', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.storage.onConflict = () => () => {}
+    const c = makeNoteCollection()
+    const path = notePath('shared')
+    h.seed(path, note('shared', 'remembered'))
+    await c.load('shared')
+    h.seed(path, note('shared', 'newer edit'))
+    const read = h.storage.getWithVersion
+    h.storage.getWithVersion = async () => { throw new Error('version unavailable') }
+    try {
+      await assert.rejects(c.update('shared', prev => ({ ...prev, body: 'mine' })), /version unavailable/)
+      assert.equal(h.raw.get(path).value.body, 'newer edit')
+      h.storage.getWithVersion = read
+      await c.update('shared', prev => ({ ...prev, body: prev.body + ' plus mine' }))
+      assert.equal(h.raw.get(path).value.body, 'newer edit plus mine')
+    } finally { c.destroy() }
+  })
+})
+
+test('a failed version read is not proof that a new note path is free', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.storage.onConflict = () => () => {}
+    h.storage.getWithVersion = async () => { throw new Error('read interrupted') }
+    const c = makeNoteCollection()
+    try {
+      await assert.rejects(c.update('new', () => note('new', 'draft')), /read interrupted/)
+      assert.equal(h.raw.has(notePath('new')), false)
+    } finally { c.destroy() }
+  })
+})
+
+test('versioned offline reads still allow a queued edit', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.storage.onConflict = () => () => {}
+    h.setOnline(false)
+    const c = makeNoteCollection()
+    try {
+      const { result } = await c.update('new', () => note('new', 'offline'))
+      assert.equal(result.durability, 'queued')
+      assert.equal((await c.load('new')).body, 'offline')
+    } finally { c.destroy() }
+  })
+})
+
+test('changing a note that is gone writes nothing, even when a copy is remembered', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.storage.onConflict = () => () => {}
+    const c = makeNoteCollection()
+    const path = notePath('deleted')
+    h.seed(path, note('deleted', 'remembered'))
+    await c.load('deleted')
+    h.raw.delete(path)
+    let called = false
+    assert.equal(await c.change('deleted', (n) => { called = true; return n }), null)
+    assert.equal(called, false)
+    assert.equal(h.raw.has(path), false)
+  })
+})
+
+test('a change never replaces this device’s own unsent edit', async () => {
+  const h = makeMockStorage()
+  await withWindow(h, async () => {
+    h.storage.onConflict = () => () => {}
+    const c = makeNoteCollection()
+    const path = notePath('a')
+    h.seed(path, note('a', 'on the server'))
+    h.setOnline(false)
+    await c.change('a', (n) => ({ ...n, body: 'written offline' }))
+    await c.change('a', (n) => ({ meta: { ...n.meta, color: 'blue' }, body: n.body }))
+    assert.equal((await c.load('a')).body, 'written offline', 'offline changes build on each other')
+
+    // Back online, but the queue has not drained yet.
+    h.setOnline(true)
+    await assert.rejects(c.change('a', (n) => ({ meta: { ...n.meta, pinned: true }, body: n.body })), /still syncing/)
+    await h.drain()
+    assert.equal(h.server.get(path).value.body, 'written offline')
+    await c.change('a', (n) => ({ meta: { ...n.meta, pinned: true }, body: n.body }))
+    const { meta, body } = h.server.get(path).value
+    assert.deepEqual([meta.pinned, meta.color, body], [true, 'blue', 'written offline'])
+  })
+})
+
+for (const mode of ['starts offline', 'goes offline during the version read', 'gets a server error while online']) {
+  test(`a closed-note edit that ${mode} never writes without the server version`, {
+    skip: !HAVE_RUNTIME ? 'platform runtime not present' : false,
+  }, async (t) => {
+    const globals = ['window', 'document', 'navigator', 'fetch', 'indexedDB']
+      .map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+    let storage, collection
+    t.after(() => {
+      collection?.destroy()
+      storage?._destroy()
+      for (const [key, descriptor] of globals) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+        else delete globalThis[key]
+      }
+    })
+    const { freshEnv, waitFor } = await import(HARNESS)
+    const { makeStorage } = await import(RUNTIME)
+    const { server } = freshEnv()
+    const payload = Buffer.from(JSON.stringify({ scope: 'app', app_id: '1', rev: '1' })).toString('base64url')
+    storage = makeStorage({
+      appId: '1',
+      getToken: async () => `header.${payload}.signature`,
+      isOnline: () => window.mobius.online,
+    })
+    window.mobius = { storage, online: true, runtimeFeatures: { authoritativeVersionedReads: true } }
+    collection = makeNoteCollection()
+    const path = notePath('flaky')
+    server.seed(path, note('flaky', 'cached body'))
+    await collection.load('flaky')
+    const { version: cachedVersion } = await storage.getWithVersion(path)
+
+    const goOffline = () => { server.setOnline(false); window.mobius.online = false }
+    if (mode === 'starts offline') goOffline()
+    globalThis.fetch = async (url, init = {}) => {
+      if (url.endsWith(path) && (init.method || 'GET') === 'GET' && server.online) {
+        // The runtime learns the device is offline as this read fails.
+        if (mode === 'goes offline during the version read') goOffline()
+        else return { ok: false, status: 503, headers: { get: () => null } }
+      }
+      return server.fetch(url, init)
+    }
+
+    const saving = collection.change('flaky', (prev) => ({ ...prev, body: `${prev.body} + mine` }))
+    if (mode === 'gets a server error while online') {
+      await assert.rejects(saving, /HTTP 503/)
+      assert.equal(await storage.pendingCount(), 0, 'nothing was queued without a version')
+      assert.equal(server.serverValue(path).body, 'cached body')
+      return
+    }
+    const { result } = await saving
+    assert.equal(result.durability, 'queued')
+    assert.equal(await storage.pendingCount(), 1)
+
+    // Another device edits the note before this one reconnects.
+    server.seed(path, note('flaky', 'intervening edit'))
+    server.setOnline(true)
+    window.mobius.online = true
+    globalThis.fetch = server.fetch
+    await storage._drain()
+    await waitFor(() => server.log.some((e) => e.method === 'PUT' && e.url.includes('/notes/recovered-')))
+
+    const queuedPut = server.log.find((e) => e.method === 'PUT' && e.url.endsWith(path))
+    assert.equal(queuedPut.headers['If-Match'], cachedVersion, 'the queued write is conditional on the cached version')
+    assert.equal(server.serverValue(path).body, 'intervening edit', 'the newer server edit is preserved')
+    const recovered = server.log.find((e) => e.method === 'PUT' && e.url.includes('/notes/recovered-'))
+    assert.equal(JSON.parse(recovered.body).body, 'cached body + mine', 'the offline edit is kept as a recovery note')
+  })
+}
+
 test('metadata-only fallback reads stay bounded and retain every note', async () => {
   const h = makeMockStorage()
   for (let i = 0; i < 19; i++) h.seed(notePath(`batch-${i}`), note(`batch-${i}`, `body-${i}`))
@@ -866,138 +1023,4 @@ for (const writer of ['collection', 'editor runtime']) {
       assert.equal(server.serverValue(path).meta[action === 'pin' ? 'pinned' : 'color'], action === 'pin' ? true : 'blue')
     })
   }
-}
-
-test('a failed version read cannot turn a closed-note edit into an unconditional overwrite', async () => {
-  const h = makeMockStorage()
-  await withWindow(h, async () => {
-    h.storage.onConflict = () => () => {}
-    const c = makeNoteCollection()
-    const path = notePath('shared')
-    h.seed(path, note('shared', 'remembered'))
-    await c.load('shared')
-    h.seed(path, note('shared', 'newer edit'))
-    const read = h.storage.getWithVersion
-    h.storage.getWithVersion = async () => { throw new Error('version unavailable') }
-    try {
-      await assert.rejects(c.update('shared', prev => ({ ...prev, body: 'mine' })), /version unavailable/)
-      assert.equal(h.raw.get(path).value.body, 'newer edit')
-      h.storage.getWithVersion = read
-      await c.update('shared', prev => ({ ...prev, body: prev.body + ' plus mine' }))
-      assert.equal(h.raw.get(path).value.body, 'newer edit plus mine')
-    } finally { c.destroy() }
-  })
-})
-
-test('a failed version read is not proof that a new note path is free', async () => {
-  const h = makeMockStorage()
-  await withWindow(h, async () => {
-    h.storage.onConflict = () => () => {}
-    h.storage.getWithVersion = async () => { throw new Error('read interrupted') }
-    const c = makeNoteCollection()
-    try {
-      await assert.rejects(c.update('new', () => note('new', 'draft')), /read interrupted/)
-      assert.equal(h.raw.has(notePath('new')), false)
-    } finally { c.destroy() }
-  })
-})
-
-test('versioned offline reads still allow a queued edit', async () => {
-  const h = makeMockStorage()
-  await withWindow(h, async () => {
-    h.storage.onConflict = () => () => {}
-    h.setOnline(false)
-    const c = makeNoteCollection()
-    try {
-      const { result } = await c.update('new', () => note('new', 'offline'))
-      assert.equal(result.durability, 'queued')
-      assert.equal((await c.load('new')).body, 'offline')
-    } finally { c.destroy() }
-  })
-})
-
-test('an online read that finds no document gives the updater null, and a null update writes nothing', async () => {
-  const h = makeMockStorage()
-  await withWindow(h, async () => {
-    h.storage.onConflict = () => () => {}
-    const c = makeNoteCollection()
-    const path = notePath('deleted')
-    h.seed(path, note('deleted', 'remembered'))
-    await c.load('deleted')
-    h.raw.delete(path)
-    let seen
-    const out = await c.update('deleted', (prev) => { seen = prev; return null })
-    assert.equal(seen, null, 'a remembered copy is not passed off as the current document')
-    assert.deepEqual(out, { result: null, value: null })
-    assert.equal(h.raw.has(path), false)
-  })
-})
-
-for (const mode of ['starts offline', 'goes offline during the version read', 'gets a server error while online']) {
-  test(`a closed-note edit that ${mode} never writes without the server version`, {
-    skip: !HAVE_RUNTIME ? 'platform runtime not present' : false,
-  }, async (t) => {
-    const globals = ['window', 'document', 'navigator', 'fetch', 'indexedDB']
-      .map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
-    let storage, collection
-    t.after(() => {
-      collection?.destroy()
-      storage?._destroy()
-      for (const [key, descriptor] of globals) {
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor)
-        else delete globalThis[key]
-      }
-    })
-    const { freshEnv, waitFor } = await import(HARNESS)
-    const { makeStorage } = await import(RUNTIME)
-    const { server } = freshEnv()
-    const payload = Buffer.from(JSON.stringify({ scope: 'app', app_id: '1', rev: '1' })).toString('base64url')
-    storage = makeStorage({
-      appId: '1',
-      getToken: async () => `header.${payload}.signature`,
-      isOnline: () => window.mobius.online,
-    })
-    window.mobius = { storage, online: true, runtimeFeatures: { authoritativeVersionedReads: true } }
-    collection = makeNoteCollection()
-    const path = notePath('flaky')
-    server.seed(path, note('flaky', 'cached body'))
-    await collection.load('flaky')
-    const { version: cachedVersion } = await storage.getWithVersion(path)
-
-    const goOffline = () => { server.setOnline(false); window.mobius.online = false }
-    if (mode === 'starts offline') goOffline()
-    globalThis.fetch = async (url, init = {}) => {
-      if (url.endsWith(path) && (init.method || 'GET') === 'GET' && server.online) {
-        // The runtime learns the device is offline as this read fails.
-        if (mode === 'goes offline during the version read') goOffline()
-        else return { ok: false, status: 503, headers: { get: () => null } }
-      }
-      return server.fetch(url, init)
-    }
-
-    const saving = collection.update('flaky', (prev) => ({ ...prev, body: `${prev.body} + mine` }))
-    if (mode === 'gets a server error while online') {
-      await assert.rejects(saving, /HTTP 503/)
-      assert.equal(await storage.pendingCount(), 0, 'nothing was queued without a version')
-      assert.equal(server.serverValue(path).body, 'cached body')
-      return
-    }
-    const { result } = await saving
-    assert.equal(result.durability, 'queued')
-    assert.equal(await storage.pendingCount(), 1)
-
-    // Another device edits the note before this one reconnects.
-    server.seed(path, note('flaky', 'intervening edit'))
-    server.setOnline(true)
-    window.mobius.online = true
-    globalThis.fetch = server.fetch
-    await storage._drain()
-    await waitFor(() => server.log.some((e) => e.method === 'PUT' && e.url.includes('/notes/recovered-')))
-
-    const queuedPut = server.log.find((e) => e.method === 'PUT' && e.url.endsWith(path))
-    assert.equal(queuedPut.headers['If-Match'], cachedVersion, 'the queued write is conditional on the cached version')
-    assert.equal(server.serverValue(path).body, 'intervening edit', 'the newer server edit is preserved')
-    const recovered = server.log.find((e) => e.method === 'PUT' && e.url.includes('/notes/recovered-'))
-    assert.equal(JSON.parse(recovered.body).body, 'cached body + mine', 'the offline edit is kept as a recovery note')
-  })
 }
