@@ -25,7 +25,6 @@ import { notesFromIndex } from './lib/index-cache.js'
 import { holdWall, visibleNotes } from './lib/visible.js'
 import { folderById, folderTrail } from './lib/folders.js'
 import * as store from './lib/store.js'
-import { bodyAttachmentRefs } from './lib/attachments.js'
 import { makeNoteCollection } from './lib/collection.js'
 import { notePath } from './lib/note-doc.js'
 import { migrateLegacyNotes } from './lib/migrate.js'
@@ -195,7 +194,6 @@ export default function App({ appId }) {
   // retry — closing the editor as if saved. Membership here forces the next flush
   // to re-issue the write regardless of buffer equality, until it lands.
   const [failedSaveIds, setFailedSaveIds] = useState(() => new Set())
-  const gcTimer = useRef(null)
   const indexTimer = useRef(null)
   const deleteUndoTimer = useRef(null)
   const navRef = useRef(null)
@@ -204,11 +202,6 @@ export default function App({ appId }) {
   // App.back() directly would unmount the editor and cancel its 600ms autosave.
   const editorCloseRef = useRef(null)
   const editorActionsRef = useRef(null)
-  // Mirrors of the open-note id and the notes array for the DEBOUNCED gc callback,
-  // which fires ~1.5s later and must read the CURRENT values, not the ones closed
-  // over when scheduleGc was last created (a stale closure would pin the wrong
-  // note's refs). Kept fresh by the effect below.
-  const openIdRef = useRef(null)
   const notesRef = useRef([])
   const draftRef = useRef(null)
   const failedSaveIdsRef = useRef(new Set())
@@ -250,12 +243,18 @@ export default function App({ appId }) {
     setRecentlyDeleted(recentlyDeletedRef.current)
   }, [])
 
+  // Unused attachments are cleared once after the notes load, and only until the first
+  // change (see gcAttachments).
+  const [cleanup] = useState(() => new AbortController())
+  const stopCleanup = useCallback(() => cleanup.abort(), [cleanup])
+  const putAttachment = useCallback((file) => { stopCleanup(); return store.putAttachment(file) }, [stopCleanup])
+
   // The per-note document collection for notes not currently open. Built once so
   // a dynamic, unbounded note set works without
   // breaking React's rules of hooks. The open editor note ALSO gets a real
   // useDocument hook below — its writes and the collection's never target the
   // same path (grid actions act on closed notes; editor actions on the open one).
-  const collection = useMemo(() => makeNoteCollection(), [])
+  const collection = useMemo(() => makeNoteCollection({ onWrite: stopCleanup }), [stopCleanup])
   useEffect(() => () => collection.destroy?.(), [collection])
 
   // The live document hook for the currently-open note (literal per-note
@@ -266,8 +265,6 @@ export default function App({ appId }) {
   const openPath = openId
     ? (openRecord?.storagePath || notePath(openId))
     : IDLE_DOCUMENT_PATH
-  // Keep the debounced-gc mirrors current (read in scheduleGc's setTimeout body).
-  useEffect(() => { openIdRef.current = openId }, [openId])
   useEffect(() => { notesRef.current = notes }, [notes])
   useEffect(() => { draftRef.current = draft }, [draft])
   useEffect(() => { failedSaveIdsRef.current = failedSaveIds }, [failedSaveIds])
@@ -325,29 +322,6 @@ export default function App({ appId }) {
       : [{ meta, body }, ...prev]))
   }, [setNotesNow])
 
-  // Debounced attachment GC. Deletes and body edits can orphan content-addressed
-  // blobs; sweep them after the dust settles (the durable write has landed)
-  // against the current authoritative note set. We PIN the open note's current
-  // attachment refs (meta.attachments + every blob its body embeds) as referenced
-  // even if the on-disk note write hasn't settled yet — a just-attached image's
-  // ref can lag the GC's listNotes() read, and freeing the blob the editor is
-  // actively showing is exactly the multi-image broken-link symptom.
-  const scheduleGc = useCallback(() => {
-    if (gcTimer.current) clearTimeout(gcTimer.current)
-    gcTimer.current = setTimeout(() => {
-      const open = openIdRef.current
-      const cur = open ? notesRef.current.find((n) => n.meta.id === open) : null
-      const pin = cur
-        ? [...(cur.meta.attachments || []), ...bodyAttachmentRefs(cur.body || '')]
-        : []
-      store.gcAttachments(pin).catch(() => {})
-    }, 1500)
-  }, [])
-
-  const canGcAfterDurableResult = useCallback((result) => (
-    !(result && (result.durability === 'queued' || result.queued === true))
-  ), [])
-
   // Initial load: migrate any legacy markdown notes to the JSON document model
   // (idempotent, before the first read so old notes never vanish), paint the
   // derived index.json cache for an instant grid, then read the canonical note
@@ -386,10 +360,11 @@ export default function App({ appId }) {
         setCollectionUnavailable(false)
         setNotesNow(canonical)
         window.mobius?.signal?.('app_ready', { item_count: canonical.length, offline: false })
+        store.gcAttachments(cleanup.signal).catch(() => {}) // tried again at the next start
       }
     })()
     return () => { live = false }
-  }, [collection, setNotesNow, loadFolders, setViewNow])
+  }, [cleanup, collection, setNotesNow, loadFolders, setViewNow])
 
   useEffect(() => {
     const root = rootRef.current
@@ -450,7 +425,6 @@ export default function App({ appId }) {
 
   // Clear pending debounce timers on unmount.
   useEffect(() => () => {
-    if (gcTimer.current) clearTimeout(gcTimer.current)
     if (indexTimer.current) clearTimeout(indexTimer.current)
     if (deleteUndoTimer.current) clearTimeout(deleteUndoTimer.current)
   }, [])
@@ -590,6 +564,7 @@ export default function App({ appId }) {
     m.content_hash = precomputedHash || await contentHash(m, body)
     upsert(m, body)
     const writeThroughHook = HAS_RUNTIME_DOC && openId === id
+    stopCleanup()
     try {
       let result
       if (writeThroughHook) {
@@ -609,7 +584,6 @@ export default function App({ appId }) {
       } else {
         window.mobius?.signal?.('item_updated', { type: m.type || 'note', durability: result?.durability })
       }
-      if (canGcAfterDurableResult(result)) scheduleGc()
       return m
     } catch (err) {
       // Durable write REFUSED by the server (DurableWriteError). Do not claim a
@@ -624,7 +598,7 @@ export default function App({ appId }) {
       setFailedSaveIds((s) => (s.has(id) ? s : new Set(s).add(id)))
       throw err
     }
-  }, [openId, upsert, collection, scheduleGc, setDraftNow, canGcAfterDurableResult])
+  }, [openId, upsert, collection, setDraftNow, stopCleanup])
 
   // Persist an edit from the editor or a draft. `updated` is stamped only when
   // the content actually changed (hash compare): the grid sorts on it, so a real
@@ -752,22 +726,11 @@ export default function App({ appId }) {
     saveLayout({ view: layout, expanded: [...expanded] })
   }, [expanded, leaveOpenNote, releaseBack, setViewNow])
 
-  // Delete a note: remove its canonical document via the collection (the runtime
-  // queues the delete offline and drains it on reconnect), then sweep orphaned
-  // attachments after.
-  const queueDelete = useCallback(async (id, { deferGc = false } = {}) => {
-    const result = await collection.remove(id)
-    if (!deferGc && canGcAfterDurableResult(result)) scheduleGc()
-    return result
-  }, [collection, scheduleGc, canGcAfterDurableResult])
-
   const finishDeleteUndoWindow = useCallback(() => {
-    if (!recentlyDeletedRef.current) return
     if (deleteUndoTimer.current) clearTimeout(deleteUndoTimer.current)
     deleteUndoTimer.current = null
     setRecentlyDeletedNow(null)
-    scheduleGc()
-  }, [scheduleGc, setRecentlyDeletedNow])
+  }, [setRecentlyDeletedNow])
 
   // Leave the open note: back to the wall or tree it was opened from.
   const showHome = useCallback(() => {
@@ -791,8 +754,8 @@ export default function App({ appId }) {
     }
     if (n) {
       try {
-        if (recentlyDeletedRef.current) finishDeleteUndoWindow()
-        await queueDelete(id, { deferGc: true })
+        finishDeleteUndoWindow()
+        await collection.remove(id)
         window.mobius?.signal?.('item_deleted', { type: n.meta.type || 'note' })
       } catch (err) {
         window.mobius?.signal?.('error', { message: err?.message ?? 'delete failed', source: 'deleteNote' })
@@ -816,7 +779,7 @@ export default function App({ appId }) {
       setRecentlyDeletedNow(pending)
       deleteUndoTimer.current = setTimeout(finishDeleteUndoWindow, 6500)
     }
-  }, [draft, notes, releaseBack, showHome, queueDelete, setDraftNow, setNotesNow, finishDeleteUndoWindow, setRecentlyDeletedNow])
+  }, [draft, notes, releaseBack, showHome, collection, setDraftNow, setNotesNow, finishDeleteUndoWindow, setRecentlyDeletedNow])
 
   const undoDelete = useCallback(async () => {
     const pending = recentlyDeletedRef.current
@@ -863,7 +826,7 @@ export default function App({ appId }) {
     const n = notesRef.current.find((x) => x.meta.id === id)
     if (n && !n.placeholder && isBlankNote(n.meta, n.body)) {
       try {
-        await queueDelete(n.meta.id)
+        await collection.remove(n.meta.id)
       } catch (err) {
         window.mobius?.signal?.('error', { message: err?.message ?? 'delete failed', source: 'deleteBlankNote' })
         setSaveError({ id: n.meta.id, kind: 'delete', message: 'Could not delete — the note is still here. Try again.' })
@@ -874,7 +837,7 @@ export default function App({ appId }) {
     }
     leave()
     return true
-  }, [releaseBack, showHome, queueDelete, setDraftNow, setNotesNow])
+  }, [releaseBack, showHome, collection, setDraftNow, setNotesNow])
 
   const shellBackRef = useRef(null)
   shellBackRef.current = async () => {
@@ -935,7 +898,7 @@ export default function App({ appId }) {
     onBack: back,
     onDelete: setConfirmId,
     resolveAttachment: store.attachmentURL,
-    putAttachment: store.putAttachment,
+    putAttachment,
     status,
     forceSave: failedSaveIds.has(editing.meta.id),
     closeRequestRef: editorCloseRef,

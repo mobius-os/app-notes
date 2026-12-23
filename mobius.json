@@ -1,7 +1,7 @@
 {
   "id": "notes",
   "name": "Notes",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Markdown notes with live LaTeX on a wall you edit in place, with folders, locks, checklists, colors, search, and images.",
   "author": "mobius-os",
   "license": "MIT",
@@ -15,7 +15,6 @@
     "src/editor/livePreview.js",
     "src/editor/suggest.js",
     "src/editor/widgets.js",
-    "src/lib/attachment-leases.js",
     "src/lib/attachments.js",
     "src/lib/blocks.js",
     "src/lib/caret.js",

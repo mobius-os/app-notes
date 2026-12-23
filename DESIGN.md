@@ -109,6 +109,9 @@ it. Pinning, coloring, locking and moving are saved without moving the note.
   **Save failed**, and marks the note for an exact-content retry.
 - A queued offline write is durable success, not an error.
 - Success clears both the visible error and the forced-retry marker.
+- A change made on a card (pin, color, lock, move, a ticked item) is applied to the
+  note as stored at save time, never to the card's older copy. If it is refused, the
+  card goes back to what is stored and says so.
 - Drafts become real notes only after their first durable nonblank save.
 
 ## 6. Attachments and garbage collection
@@ -117,11 +120,21 @@ Attachments live at `attachments/<sha256>.<ext>` and deduplicate by content.
 Every note save unions existing metadata with attachment references found in the
 live Markdown body.
 
-A blob receives an in-flight lease before it is written. The lease is released
-after the note durably references it or after attachment failure cleanup. GC
-also pins every reference in the open editor body. It removes only blobs absent
-from all authoritative notes, all open-body pins, and all in-flight leases. If
-note enumeration fails, GC does nothing.
+Unused blobs are deleted once per start, after the notes load (`gcAttachments`).
+Running before anything has changed keeps it clear of this window's unsaved text,
+half-finished attaches and undoable deletes: the first write of the session aborts it.
+
+- Only blobs stored at least a day ago are considered, because a blob is stored
+  before the note that shows it, possibly on another device.
+- A blob is kept if its path appears anywhere in any file in `notes/`, including an
+  old Markdown original that was kept.
+- It deletes nothing while a write is waiting to sync, when a listing did not come
+  from the server, or when any note cannot be read.
+
+It cannot see other windows or devices. If one of them brings back a picture that
+the server's notes no longer mention (an open Undo, or an edit made offline), that
+picture may already be gone. A delete that fails briefly stays in the runtime's queue
+and is sent later.
 
 Ultra-HDR images are flattened to SDR before storage when needed. Object URLs
 are revoked when previews change or unmount.
@@ -186,11 +199,11 @@ resurrect on the next migration.
 
 The test suite covers:
 
-- last-write-wins collection updates and serialized write order;
+- conditional writes, serialized write order, and card changes applied to the stored note;
 - queued offline writes, fatal refusals, exact retries, and save-aware closing;
 - external editor repaint and stale local-echo protection;
 - legacy migration and delete-without-resurrection;
-- attachment reference preservation, leases, and conservative GC;
+- attachment reference preservation and conservative cleanup;
 - offline placeholder loading and reconnect replacement;
 - index, hashing, search, preview sanitizing, checklist, folder, wall, and layout contracts;
 - the real platform document primitive when a platform checkout is supplied;

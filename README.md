@@ -30,9 +30,9 @@ files when the app is applied or installed.
 ### Source map
 
 - `src/lib/` — note model and hashing, storage paths, the serialized collection
-  for closed notes, content-addressed attachments and GC leases, derived index
-  cache, legacy Markdown migration, preview sanitizing, search, math parsing, the
-  folder model, and column packing.
+  for closed notes, content-addressed attachments and their cleanup, derived
+  index cache, legacy Markdown migration, preview sanitizing, search, math
+  parsing, the folder model, and column packing.
 - `src/ui/` — wall, cards, folder tree, move picker, editor panel, colors, confirmation modal, icons, and
   the app's single stylesheet.
 - `src/editor/` — CodeMirror extensions, live-preview decorations, widgets, the
@@ -83,9 +83,10 @@ of replacing them with a misleading empty state.
 
 Attachments are immutable and content-addressed. Every save carries both the
 existing attachment records and references found in the live editor body.
-In-flight leases and the open-body pin prevent garbage collection from deleting
-a blob before its note write becomes visible. GC skips entirely if authoritative
-note enumeration is unavailable.
+An attachment that no note mentions any more is deleted the next time Notes
+opens, if it was added at least a day ago. That cleanup runs before you change
+anything and stops at the first change, and it deletes nothing unless every note
+could be read from the server.
 
 ## Signals
 

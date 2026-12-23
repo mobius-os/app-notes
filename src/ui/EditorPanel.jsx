@@ -5,7 +5,6 @@
 // (see strandedImageRefs).
 import { useState, useEffect, useImperativeHandle, useRef, useCallback, useMemo } from 'react'
 import { strandedImageRefs, bodyAttachmentRefs } from '../lib/attachments.js'
-import { releaseAttachment } from '../lib/attachment-leases.js'
 import { toSdrImage } from '../lib/sdr-image.js'
 import ColorPicker from './ColorPicker.jsx'
 import FolderPicker from './FolderPicker.jsx'
@@ -466,29 +465,21 @@ export default function EditorPanel({
     }
     // The blob landed and the ref is in the body; now persist. Union meta.attachments
     // from the note's existing record AND every ref the live body now embeds, so no
-    // ref is ever dropped and no in-body blob is left without an attachments record
-    // for the GC to reclaim.
+    // ref is ever dropped.
     const attachments = Array.from(new Set([
       ...(note.meta.attachments || []),
       ...bodyAttachmentRefs(nextBody),
       res.path,
     ]))
-    // putAttachment leased res.path as in-flight (GC-pinned) before the blob hit
-    // disk. Hold that lease across onSave so a debounced GC firing in the pre-write
-    // window can't free the brand-new blob, then release ONLY after onSave resolves
-    // — the note now durably references the path, so the listNotes()-derived
-    // referenced set covers it.
     try {
       await saveCurrentNote({ ...note.meta, title, attachments }, nextBody)
-      releaseAttachment(res.path)
       setAttachErr('')
       window.mobius?.signal?.('attachment_added', { kind: isImage ? 'image' : 'file', bytes: f.size || 0, flattened: isImage })
     } catch (err) {
       // The SAVE was refused (durable-write dead-letter), NOT the attach. The app
       // surfaces this via its own 'Save failed' banner (writeNote sets saveError) —
       // do NOT mislabel it "Could not attach file" (the attach succeeded and the
-      // image IS in the editor). KEEP the in-flight lease so a retry can't let the
-      // GC free the still-referenced blob.
+      // image IS in the editor).
     }
   }
 
