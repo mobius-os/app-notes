@@ -3,7 +3,18 @@
 // file chips, and KaTeX-rendered math. Each replaces its markdown source range
 // when the cursor isn't on that line (see livePreview.js).
 import { WidgetType } from '@codemirror/view'
-import katex from 'katex'
+import { renderMath } from '../lib/math-render.js'
+
+export class BulletWidget extends WidgetType {
+  eq() { return true }
+  toDOM() {
+    const dot = document.createElement('span')
+    dot.className = 'nt-cm-bullet'
+    dot.textContent = '•'
+    return dot
+  }
+  ignoreEvent() { return false }
+}
 
 export class CheckboxWidget extends WidgetType {
   constructor(checked, pos) { super(); this.checked = checked; this.pos = pos }
@@ -19,6 +30,7 @@ export class CheckboxWidget extends WidgetType {
     box.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete')
     let pointerHandled = false
     const toggle = () => {
+      if (view.state.readOnly) return
       const insert = this.checked ? '[ ]' : '[x]'
       view.dispatch({ changes: { from: this.pos, to: this.pos + 3, insert } })
     }
@@ -29,7 +41,7 @@ export class CheckboxWidget extends WidgetType {
       setTimeout(() => { pointerHandled = false }, 0)
     })
     box.addEventListener('change', (e) => {
-      e.preventDefault()
+      box.checked = this.checked // the text decides; a locked note stays as it is
       if (pointerHandled) return
       toggle()
     })
@@ -119,20 +131,65 @@ export class FileChipWidget extends WidgetType {
   ignoreEvent() { return true }
 }
 
+// Draws a formula into `dom`. While the owner is still typing, a half-written
+// command is an error on almost every keystroke, so the last good drawing stays up,
+// dimmed, until the formula makes sense again.
+//
+// `live` drawings also outlast their element: a lone `\` before the closing `$`
+// escapes it for one keystroke, which takes the formula, and its preview, away.
+let lastLive = null
+function sameFormula(a, b) {
+  let head = 0
+  while (head < a.length && a[head] === b[head]) head += 1
+  let tail = 0
+  while (tail < a.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail += 1
+  return head + tail >= a.length - 1
+}
+
+export function paintMath(dom, src, block, live = false) {
+  const empty = !src
+  const { html, error } = empty ? { html: '', error: '' } : renderMath(src, block)
+  if (live && error && dom.dataset.drawn !== '1' && lastLive?.block === block && sameFormula(lastLive.src, src)) {
+    dom.innerHTML = lastLive.html
+    dom.dataset.drawn = '1'
+  }
+  if (live && html && !error) lastLive = { src, block, html }
+  const keep = !!error && dom.dataset.drawn === '1'
+  dom.classList.toggle('is-stale', keep)
+  dom.classList.toggle('is-error', !!error && !keep)
+  dom.title = error
+  if (keep) return
+  if (empty) dom.textContent = 'Your formula appears here'
+  else dom.innerHTML = html
+  dom.classList.toggle('is-empty', empty)
+  dom.dataset.drawn = error || empty ? '' : '1'
+}
+
 export class MathWidget extends WidgetType {
-  constructor(src, block) { super(); this.src = src; this.block = !!block }
-  eq(o) { return o.src === this.src && o.block === this.block }
+  // `live` is the preview under a display formula that is being edited.
+  constructor(src, block, live = false) { super(); this.src = src; this.block = !!block; this.live = live }
+  eq(o) { return o.src === this.src && o.block === this.block && o.live === this.live }
   toDOM() {
     const el = document.createElement(this.block ? 'div' : 'span')
-    try {
-      // KaTeX renders trusted HTML from math source (it does not pass user HTML
-      // through), so its output is safe to inject directly.
-      el.innerHTML = katex.renderToString(this.src, { throwOnError: false, displayMode: this.block })
-    } catch {
-      el.textContent = this.block ? `$$${this.src}$$` : `$${this.src}$`
-    }
-    if (this.block) el.style.cssText = 'text-align:center; margin:8px 0; overflow-x:auto;'
+    el.className = `nt-math${this.block ? ' is-block' : ''}${this.live ? ' is-live' : ''}`
+    paintMath(el, this.src, this.block, this.live)
     return el
   }
-  ignoreEvent() { return true }
+  updateDOM(dom, _view, from) {
+    if (!this.live || from?.live !== true) return false
+    paintMath(dom, this.src, this.block, true)
+    return true
+  }
+  // A click goes to the editor, which puts the caret in the formula and opens it.
+  ignoreEvent() { return false }
+}
+
+export class DividerWidget extends WidgetType {
+  eq() { return true }
+  toDOM() {
+    const line = document.createElement('span')
+    line.className = 'nt-cm-divider'
+    return line
+  }
+  ignoreEvent() { return false }
 }

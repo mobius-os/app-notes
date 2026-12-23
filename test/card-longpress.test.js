@@ -31,7 +31,7 @@ before(async () => {
     entry: resolve(ROOT, 'src/ui/Card.jsx'),
     outfile: BUNDLE,
     stubs: [
-      { match: /(ColorPicker|icons)\.jsx$/, code: STUB },
+      { match: /(ColorPicker|FolderPicker|icons)\.jsx$/, code: STUB },
       { match: /preview\.js$/, code: STUB },
     ],
     stubBareImports: STUB,

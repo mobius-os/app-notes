@@ -132,7 +132,7 @@ before(async () => {
     entry: resolve(ROOT, 'src/app.jsx'),
     outfile: BUNDLE,
     stubs: [
-      { match: /(Editor|ColorPicker|EditorPanel|Grid|ConfirmModal|icons)\.jsx$/, code: STUB },
+      { match: /(Editor|ColorPicker|FolderPicker|FolderView|EditorPanel|Grid|ConfirmModal|icons)\.jsx$/, code: STUB },
       { match: /^(marked|dompurify|katex|codemirror|@codemirror\/|@lezer\/)/, code: STUB },
     ],
   })
@@ -161,7 +161,9 @@ function safeFind(pred) {
   }
   return null
 }
-const editorProps = () => { const n = safeFind((x) => x.props && x.props.note && typeof x.props.onSave === 'function'); return n ? n.props : null }
+// On the wall the editor's props travel through the Grid, which places the editor in
+// the edited card's tile.
+const editorProps = () => safeFind((x) => typeof x.props?.editor?.onSave === 'function')?.props.editor || null
 // TopBar is a real (unstubbed) function component the shim doesn't render, so reach
 // its onQuery prop on the element to drive a search-query state change.
 const topBar = () => safeFind((n) => n.props && typeof n.props.onQuery === 'function')

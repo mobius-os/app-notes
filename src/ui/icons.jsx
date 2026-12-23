@@ -1,11 +1,18 @@
 import {
   ArrowLeft,
   Check,
+  ChevronRightMd,
   ColorTheme,
   Edit,
+  ExpandMd,
   File,
   FileDocument,
   FileImage,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Function as FunctionIcon,
+  Grid,
   Lock,
   Paperclip,
   Pin,
@@ -13,6 +20,7 @@ import {
   Search,
   SquareCheckCheckboxChecked,
   Trash,
+  Undo,
 } from '@openai/apps-sdk-ui/components/Icon'
 
 const SDK_ICONS = {
@@ -30,6 +38,14 @@ const SDK_ICONS = {
   check: Check,
   search: Search,
   plus: Plus,
+  folder: Folder,
+  folderOpen: FolderOpen,
+  folderPlus: FolderPlus,
+  formula: FunctionIcon,
+  undo: Undo,
+  grid: Grid,
+  chevron: ChevronRightMd,
+  expand: ExpandMd,
 }
 
 export function Icon({ name, size = 17, ...props }) {

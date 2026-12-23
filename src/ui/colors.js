@@ -9,9 +9,11 @@
 export const NOTE_COLORS = [
   { name: null, label: 'Default', hex: null },
   { name: 'slate', label: 'Slate', hex: '#7d96b4' },
+  { name: 'teal', label: 'Teal', hex: '#5fa8a0' },
   { name: 'moss', label: 'Moss', hex: '#84a583' },
   { name: 'sand', label: 'Sand', hex: '#c2ab82' },
   { name: 'clay', label: 'Clay', hex: '#bd8d7c' },
+  { name: 'rose', label: 'Rose', hex: '#c9808f' },
   { name: 'plum', label: 'Plum', hex: '#a98ab4' },
 ]
 

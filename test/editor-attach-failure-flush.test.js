@@ -42,7 +42,7 @@ before(async () => {
   await bundleForRender({
     entry: resolve(ROOT, 'src/ui/EditorPanel.jsx'),
     outfile: BUNDLE,
-    stubs: [{ match: /(Editor|ColorPicker|icons)\.jsx$/, code: STUB }],
+    stubs: [{ match: /(Editor|ColorPicker|FolderPicker|icons)\.jsx$/, code: STUB }],
     stubBareImports: STUB,
   })
 

@@ -20,15 +20,19 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef, useDeferredValue } from 'react'
 import { CSS } from './ui/css.js'
-import { newNote, bumpRev, contentHash, isBlankNote } from './lib/note.js'
+import { newNote, bumpRev, contentHash, isBlankNote, sameWriting } from './lib/note.js'
 import { notesFromIndex } from './lib/index-cache.js'
-import { visibleNotes } from './lib/visible.js'
+import { holdWall, visibleNotes } from './lib/visible.js'
+import { folderById, folderTrail } from './lib/folders.js'
 import * as store from './lib/store.js'
 import { bodyAttachmentRefs } from './lib/attachments.js'
 import { makeNoteCollection } from './lib/collection.js'
 import { notePath } from './lib/note-doc.js'
 import { migrateLegacyNotes } from './lib/migrate.js'
+import { useFolders } from './ui/useFolders.js'
+import TopBar from './ui/TopBar.jsx'
 import Grid from './ui/Grid.jsx'
+import FolderView from './ui/FolderView.jsx'
 import EditorPanel from './ui/EditorPanel.jsx'
 import ConfirmModal from './ui/ConfirmModal.jsx'
 import { Icon } from './ui/icons.jsx'
@@ -57,57 +61,8 @@ const IDLE_DOCUMENT_PATH = idleDocumentPath(
   HAS_RUNTIME_DOC ? window.mobius.runtimeFeatures : null,
 )
 
-function TopBar({ appId, query, onQuery, onCreate }) {
-  const [iconOk, setIconOk] = useState(true)
-
-  return (
-    <header className="nt-topbar">
-      <div className="nt-topbar-inner">
-        <div className="nt-topbar-row">
-          {/* Brand mark: the app's own glossy icon (downscaled + cached by the
-              backend). Falls back to the accent dot if this install has no custom
-              icon (the route 404s). */}
-          {iconOk
-            ? <img
-                src={`/api/apps/${appId}/icon?size=128`}
-                alt=""
-                width={34} height={34}
-                className="nt-brand-icon"
-                onError={() => setIconOk(false)}
-              />
-            : <span className="nt-brand-fallback" aria-hidden="true">·</span>}
-          <h1 className="nt-app-title">Notes</h1>
-          <button
-            type="button"
-            className="nt-new-note-btn"
-            onClick={onCreate}
-            aria-label="New note"
-            title="New note"
-          ><Icon name="plus" size={20} /></button>
-        </div>
-        <div className="nt-search-wrap" role="search">
-          <Icon name="search" size={17} />
-          <input
-            value={query} onChange={(e) => onQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape' && query) onQuery('') }}
-            name="notes-search"
-            autoComplete="off"
-            placeholder="Search notes…" aria-label="Search notes"
-            className="nt-search"
-          />
-          {query && (
-            <button
-              type="button"
-              className="nt-search-clear"
-              onClick={() => onQuery('')}
-              aria-label="Clear search"
-            >Clear</button>
-          )}
-        </div>
-      </div>
-    </header>
-  )
-}
+// Wide enough to keep the folder tree beside the open page.
+const WIDE = 820
 
 function LoadingGrid() {
   return (
@@ -147,7 +102,7 @@ function EmptyState({ filtered, unavailableOffline, onCreate, onClear }) {
             : 'Jot a thought, a list, or a draft. Your agent can read and tidy them later.'}
       </div>
       {!filtered && (
-        <button type="button" className="nt-empty-action" onClick={onCreate}>
+        <button type="button" className="nt-empty-action" onClick={() => onCreate()}>
           New note
         </button>
       )}
@@ -193,7 +148,8 @@ export default function App({ appId }) {
   // KaTeX's renderToString output (used by the live-preview editor for $…$ and
   // $$…$$ math) needs katex.min.css for its fraction/sizing/positioning rules;
   // without it every formula renders as overlapping fallback glyphs. Load the
-  // platform's versioned same-origin stylesheet directly: its relative font
+  // platform's unversioned same-origin stylesheet, which always matches the KaTeX it
+  // bundles into apps (a pinned version disappears on a platform update). Its font
   // URLs stay under the same /vendor tree, satisfy CSP/CORS, and are available
   // from the platform's offline precache. No proxy or third-party network hop is
   // part of rendering.
@@ -201,7 +157,7 @@ export default function App({ appId }) {
     if (document.querySelector('link[data-nt-katex]')) return undefined
     const link = document.createElement('link')
     link.rel = 'stylesheet'
-    link.href = '/vendor/katex@0.17.0/katex.min.css'
+    link.href = '/vendor/katex/katex.min.css'
     link.setAttribute('data-nt-katex', '1')
     document.head.appendChild(link)
     return undefined
@@ -210,7 +166,17 @@ export default function App({ appId }) {
   const [notes, setNotes] = useState([])
   const [loading, setLoading] = useState(true)
   const [query, setQuery] = useState('')
-  const [view, setView] = useState({ mode: 'grid', id: null })
+  // Which view is showing and which note is open in it. `hold` freezes the wall
+  // while a card is edited in place, `focusOn` is where its caret starts, and
+  // `from` is the view to return to when a wall note was opened as a page.
+  const [view, setView] = useState({ layout: 'wall', id: null, hold: null, focusOn: null, from: null })
+  const viewRef = useRef(view)
+  const [expanded, setExpanded] = useState(() => new Set())
+  // The folder last tapped in the tree; the header's New note goes there.
+  const [currentFolder, setCurrentFolder] = useState(null)
+  const [deletingFolder, setDeletingFolder] = useState(null)
+  const [wide, setWide] = useState(false)
+  const rootRef = useRef(null)
   const [draft, setDraft] = useState(null)
   const [confirmId, setConfirmId] = useState(null)
   const [recentlyDeleted, setRecentlyDeleted] = useState(null)
@@ -224,11 +190,12 @@ export default function App({ appId }) {
   const gcTimer = useRef(null)
   const indexTimer = useRef(null)
   const deleteUndoTimer = useRef(null)
-  const editorNavOwned = useRef(false)
+  const navRef = useRef(null)
   // EditorPanel installs its durability-aware close function here. Shell Back
   // must use the same flush-before-leave path as the visible Back button; calling
   // App.back() directly would unmount the editor and cancel its 600ms autosave.
   const editorCloseRef = useRef(null)
+  const editorActionsRef = useRef(null)
   // Mirrors of the open-note id and the notes array for the DEBOUNCED gc callback,
   // which fires ~1.5s later and must read the CURRENT values, not the ones closed
   // over when scheduleGc was last created (a stale closure would pin the wrong
@@ -248,6 +215,20 @@ export default function App({ appId }) {
     draftRef.current = typeof next === 'function' ? next(draftRef.current) : next
     setDraft(draftRef.current)
   }, [])
+
+  // The view also lives in a ref: opening a note first waits for the
+  // previous one to save, and must then see the current view, not the old render.
+  const setViewNow = useCallback((updater) => {
+    viewRef.current = typeof updater === 'function' ? updater(viewRef.current) : updater
+    setView(viewRef.current)
+  }, [])
+  const folderFailed = useCallback((err) => {
+    window.mobius?.signal?.('error', { message: err?.message ?? 'folder save failed', source: 'folders' })
+    setSaveError({ id: 'folders', message: 'Could not save that folder change. Try again.' })
+  }, [])
+  const {
+    folders, foldersRef, setFoldersNow, loadFolders, createFolder, renameFolder, markFolderUsed,
+  } = useFolders(folderFailed)
 
   const setNotesNow = useCallback((updater) => {
     const next = typeof updater === 'function' ? updater(notesRef.current) : updater
@@ -272,10 +253,10 @@ export default function App({ appId }) {
   // The live document hook for the currently-open note (literal per-note
   // useDocument). It provides the open note's optimistic value, save status, and
   // lastError. Notes owns conflict recovery; the platform only supplies CAS.
-  const openId = view.mode === 'editor' ? view.id : null
-  const openNote = openId ? notes.find((n) => n.meta.id === openId && !n.placeholder) : null
+  const openId = view.id
+  const openRecord = openId ? notes.find((n) => n.meta.id === openId && !n.placeholder) : null
   const openPath = openId
-    ? (openNote?.storagePath || notePath(openId))
+    ? (openRecord?.storagePath || notePath(openId))
     : IDLE_DOCUMENT_PATH
   // Keep the debounced-gc mirrors current (read in scheduleGc's setTimeout body).
   useEffect(() => { openIdRef.current = openId }, [openId])
@@ -368,6 +349,10 @@ export default function App({ appId }) {
     let live = true
     ;(async () => {
       await migrateLegacyNotes().catch(() => {})
+      const layout = await store.readLayout()
+      if (!live) return
+      if (layout?.view === 'folders') setViewNow((v) => ({ ...v, layout: 'folders' }))
+      if (Array.isArray(layout?.expanded)) setExpanded(new Set(layout.expanded))
       // Fast cold-load: the index is a strictly-derived cache, so render its
       // placeholders immediately while the authoritative files are enumerated.
       store.readIndex()
@@ -379,7 +364,7 @@ export default function App({ appId }) {
           }
         })
         .catch(() => {})
-      const canonical = await collection.list().catch(() => null)
+      const [canonical] = await Promise.all([collection.list().catch(() => null), loadFolders()])
       if (!live) return
       setLoading(false)
       if (canonical == null) {
@@ -396,7 +381,24 @@ export default function App({ appId }) {
       }
     })()
     return () => { live = false }
-  }, [collection, setNotesNow])
+  }, [collection, setNotesNow, loadFolders, setViewNow])
+
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root || typeof ResizeObserver !== 'function') return undefined
+    let last = false
+    const observer = new ResizeObserver(() => {
+      const next = root.clientWidth >= WIDE
+      if (!root.clientWidth || next === last) return
+      last = next
+      // An open page moves between the pane and full screen, into a new editor that
+      // starts from the saved text, so what was just typed is saved first.
+      editorActionsRef.current?.save().catch(() => {})
+      setWide(next)
+    })
+    observer.observe(root)
+    return () => observer.disconnect()
+  }, [])
 
   // Connectivity: keep `online` reactive to window events, and re-enumerate on
   // reconnect (a cold offline load couldn't list()). A successful re-list replaces
@@ -404,6 +406,7 @@ export default function App({ appId }) {
   useEffect(() => {
     const goOnline = () => {
       setOnline(true)
+      loadFolders()
       collection.list().then((canonical) => {
         if (canonical != null) {
           setCollectionUnavailable(false)
@@ -419,7 +422,7 @@ export default function App({ appId }) {
       window.removeEventListener('online', goOnline)
       window.removeEventListener('offline', goOffline)
     }
-  }, [collection, setNotesNow])
+  }, [collection, setNotesNow, loadFolders])
 
   // Persist the derived index cache as a PURE effect on committed notes — never as a
   // side effect inside a setNotes updater (see upsert). Skip the pre-load paint so
@@ -444,40 +447,23 @@ export default function App({ appId }) {
     if (deleteUndoTimer.current) clearTimeout(deleteUndoTimer.current)
   }, [])
 
-  const pushEditorNav = useCallback(() => {
-    if (typeof window === 'undefined' || !window.parent) return Promise.resolve(false)
-    const requestId = `notes-editor-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    return new Promise((resolve) => {
-      const done = (owned) => {
-        clearTimeout(timer)
-        window.removeEventListener('message', onMessage)
-        resolve(owned)
-      }
-      const timer = setTimeout(() => done(false), 1200)
-      const onMessage = (event) => {
-        if (event.origin !== window.location.origin) return
-        if (event.data?.requestId !== requestId) return
-        if (event.data.type === 'moebius:nav-push-ack') done(true)
-        else if (event.data.type === 'moebius:nav-push-rejected') done(false)
-      }
-      window.addEventListener('message', onMessage)
-      try {
-        window.parent.postMessage(
-          { type: 'moebius:nav-push', label: 'notes-editor', requestId },
-          window.location.origin,
-        )
-      } catch {
-        done(false)
-      }
+  // Device Back closes the open note. The note itself opens without waiting for the
+  // shell: if it can't give us a back step, Back just behaves as it did before.
+  const ownBack = useCallback(() => {
+    const nav = typeof window === 'undefined' ? null : window.mobius?.nav
+    if (navRef.current || typeof nav?.open !== 'function') return
+    const handle = nav.open('notes-editor', () => {
+      navRef.current = null
+      shellBackRef.current?.()
+    })
+    navRef.current = handle
+    handle.outcome?.then(({ status }) => {
+      if (status !== 'owned' && navRef.current === handle) navRef.current = null
     })
   }, [])
-
-  const popEditorNav = useCallback(() => {
-    if (!editorNavOwned.current || typeof window === 'undefined' || !window.parent) return
-    editorNavOwned.current = false
-    try {
-      window.parent.postMessage({ type: 'moebius:nav-pop' }, window.location.origin)
-    } catch {}
+  const releaseBack = useCallback(() => {
+    navRef.current?.close()
+    navRef.current = null
   }, [])
 
   // Cold-load placeholders (reconstituted from index.json) are DISPLAY-ONLY:
@@ -497,8 +483,33 @@ export default function App({ appId }) {
     return loaded
   }, [collection, setNotesNow])
 
-  const openEditor = useCallback(async (id) => {
+  // Save and leave the open note, if any. False when its save was refused, in which
+  // case it stays open and nothing else may replace it.
+  const leaveOpenNote = useCallback(async () => {
+    if (!viewRef.current.id) return true
+    const closeEditor = editorCloseRef.current
+    return typeof closeEditor === 'function' ? closeEditor(false, true) : true
+  }, [])
+
+  const queryRef = useRef(query)
+  queryRef.current = query
+  const showNote = useCallback((id, { layout, focusOn = null, from = null }) => {
+    const wallNotes = () => holdWall(visibleNotes(notesRef.current, queryRef.current))
+    setViewNow((v) => ({
+      layout,
+      id,
+      focusOn,
+      from,
+      // Going straight from one card to the next keeps the wall still.
+      hold: layout === 'wall' ? v.hold || wallNotes() : null,
+    }))
+    ownBack()
+  }, [ownBack, setViewNow])
+
+  const openNote = useCallback(async (id, options = {}) => {
     const cur = notesRef.current.find((n) => n.meta.id === id)
+    const { layout } = viewRef.current
+    if (viewRef.current.id === id && !options.layout) return
     window.mobius?.signal?.('item_opened', { type: cur?.meta?.type || 'note' })
     setSaveError((e) => (e && failedSaveIdsRef.current.has(e.id) ? e : null))
     if (cur && cur.placeholder && !(await ensureAuthoritative(id))) {
@@ -508,23 +519,51 @@ export default function App({ appId }) {
       setSaveError({ id, message: 'This note is not cached yet. Reconnect to open it.' })
       return
     }
-    if (view.mode === 'editor') {
-      setView({ mode: 'editor', id })
-      return
-    }
-    editorNavOwned.current = await pushEditorNav()
-    setView({ mode: 'editor', id })
-  }, [ensureAuthoritative, pushEditorNav, view.mode])
+    if (!(await leaveOpenNote())) return
+    showNote(id, { layout, ...options })
+  }, [ensureAuthoritative, leaveOpenNote, showNote])
 
-  const createNote = useCallback(() => {
-    const meta = newNote({})
+  const revealFolder = useCallback((id) => {
+    const trail = folderTrail(foldersRef.current, id).map((f) => f.id)
+    if (trail.length) setExpanded((prev) => new Set([...prev, ...trail]))
+  }, [])
+
+  const createNote = useCallback(async (folder = null) => {
+    if (!(await leaveOpenNote())) return
+    const { layout } = viewRef.current
+    const meta = newNote({ folder })
     setDraftNow({ meta, body: '' })
-    openEditor(meta.id).catch(() => setView({ mode: 'editor', id: meta.id }))
-  }, [openEditor, setDraftNow])
+    if (folder) revealFolder(folder)
+    showNote(meta.id, { layout, focusOn: { area: layout === 'wall' ? 'body' : 'title', pos: null } })
+  }, [leaveOpenNote, revealFolder, setDraftNow, showNote])
 
-  const handleOpen = useCallback((id) => {
-    openEditor(id).catch(() => setView({ mode: 'editor', id }))
-  }, [openEditor])
+  // `/` searches and `n` starts a note, whenever the keys aren't going into text or a dialog.
+  const newNoteHere = () => createNote(view.layout === 'folders' ? currentFolder : null)
+  const newNoteRef = useRef(null)
+  newNoteRef.current = newNoteHere
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.repeat) return
+      if (e.target.isContentEditable || e.target.closest?.('input, textarea, select')) return
+      if (document.querySelector('[role="dialog"], [role="radiogroup"]')) return
+      if (e.key === '/') rootRef.current?.querySelector('.nt-search')?.focus()
+      else if (e.key === 'n' || e.key === 'N') newNoteRef.current()
+      else return
+      e.preventDefault()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [])
+
+  // From a card: start editing in place, at the clicked spot when there was one.
+  const handleOpen = useCallback((id, place) => {
+    openNote(id, { focusOn: place || { area: 'body', pos: null } }).catch(() => {})
+  }, [openNote])
+  const openPage = useCallback((id) => {
+    revealFolder(notesRef.current.find((n) => n.meta.id === id)?.meta.folder)
+    openNote(id, { layout: 'folders', from: 'wall' }).catch(() => {})
+  }, [openNote, revealFolder])
+  const openRow = useCallback((id) => { openNote(id).catch(() => {}) }, [openNote])
 
   // Persist a note's full document ({ meta, body }). EXACTLY ONE writer touches a
   // given note path: the OPEN editor note writes through its live useDocument
@@ -613,33 +652,80 @@ export default function App({ appId }) {
     const stamped = retryingFailedWrite
       ? { ...meta, updated: new Date().toISOString() }
       : bumpRev(meta)
+    // Organising a note (pin, color, lock, folder) is not editing it.
+    if (prev?.meta.updated && !retryingFailedWrite && sameWriting(prev, { meta, body })) {
+      stamped.updated = prev.meta.updated
+    }
     await writeNote(stamped, body, { precomputedHash: nextHash })
   }, [writeNote, setDraftNow])
 
-  const togglePin = useCallback(async (id) => {
-    if (draft && draft.meta.id === id) {
-      setDraftNow((d) => ({ ...d, meta: { ...d.meta, pinned: !d.meta.pinned } }))
-      return
-    }
+  // Change a note from outside its editor (card tools, a ticked checkbox, a drop in
+  // the tree). The open note's own toolbar saves through the editor instead, which
+  // holds the unsaved text.
+  const changeNote = useCallback(async (id, change) => {
     const n = await ensureAuthoritative(id)
-    if (n) persist({ ...n.meta, pinned: !n.meta.pinned }, n.body).catch(() => {}) // saveError surfaces via the grid banner
-  }, [draft, ensureAuthoritative, persist, setDraftNow])
-  const setColor = useCallback(async (id, color) => {
-    if (draft && draft.meta.id === id) {
-      setDraftNow((d) => ({ ...d, meta: { ...d.meta, color } }))
-      return
-    }
-    const n = await ensureAuthoritative(id)
-    if (n) persist({ ...n.meta, color }, n.body).catch(() => {}) // saveError surfaces via the grid banner
-  }, [draft, ensureAuthoritative, persist, setDraftNow])
-  const toggleLock = useCallback(async (id) => {
-    if (draft && draft.meta.id === id) {
-      setDraftNow((d) => ({ ...d, meta: { ...d.meta, locked: !d.meta.locked } }))
-      return
-    }
-    const n = await ensureAuthoritative(id)
-    if (n) persist({ ...n.meta, locked: !n.meta.locked }, n.body).catch(() => {}) // saveError surfaces via the grid banner
-  }, [draft, ensureAuthoritative, persist, setDraftNow])
+    if (!n) return
+    const { body = n.body, ...meta } = change(n)
+    await persist({ ...n.meta, ...meta }, body)
+  }, [ensureAuthoritative, persist])
+  const quietly = (promise) => { promise.catch(() => {}) } // saveError surfaces via the banner
+  const togglePin = useCallback((id) => quietly(changeNote(id, (n) => ({ pinned: !n.meta.pinned }))), [changeNote])
+  const setColor = useCallback((id, color) => quietly(changeNote(id, () => ({ color }))), [changeNote])
+  const toggleLock = useCallback((id) => quietly(changeNote(id, (n) => ({ locked: !n.meta.locked }))), [changeNote])
+  const editBody = useCallback((id, body) => quietly(changeNote(id, () => ({ body }))), [changeNote])
+
+  const moveNote = useCallback((id, folder) => {
+    const from = notesRef.current.find((n) => n.meta.id === id)?.meta.folder || null
+    if (from === (folder || null)) return
+    // The open editor holds text that may not be saved yet, so it does the saving.
+    if (id === viewRef.current.id && editorActionsRef.current) { editorActionsRef.current.moveTo(folder); return }
+    if (folder) markFolderUsed(folder)
+    quietly(changeNote(id, () => ({ folder: folder || null })))
+  }, [changeNote, markFolderUsed])
+
+  // Deleting a folder never deletes notes: everything inside moves up one level,
+  // and the folder goes only after all of it has moved.
+  const deleteFolder = useCallback(async (id) => {
+    setDeletingFolder(null)
+    const folder = folderById(foldersRef.current, id)
+    if (!folder || !(await leaveOpenNote())) return
+    setViewNow((v) => ({ ...v, id: null, hold: null }))
+    releaseBack()
+    try {
+      for (const child of foldersRef.current.filter((f) => f.parent === id)) {
+        await store.saveFolder({ ...child, parent: folder.parent })
+        setFoldersNow((prev) => prev.map((f) => (f.id === child.id ? { ...f, parent: folder.parent } : f)))
+      }
+      for (const n of notesRef.current.filter((x) => x.meta.folder === id)) {
+        await changeNote(n.meta.id, () => ({ folder: folder.parent }))
+      }
+      await store.removeFolder(id)
+      setFoldersNow((prev) => prev.filter((f) => f.id !== id))
+      setCurrentFolder((f) => (f === id ? null : f))
+    } catch (err) { folderFailed(err) }
+  }, [changeNote, folderFailed, leaveOpenNote, releaseBack, setFoldersNow, setViewNow])
+  const askDeleteFolder = useCallback((id) => {
+    const used = notesRef.current.some((n) => n.meta.folder === id) || foldersRef.current.some((f) => f.parent === id)
+    if (used) setDeletingFolder(id)
+    else deleteFolder(id)
+  }, [deleteFolder])
+
+  const saveLayout = (next) => { store.writeLayout(next).catch(() => {}) }
+  const selectFolder = useCallback((id, open) => {
+    setCurrentFolder(id)
+    const next = new Set(expanded)
+    if (open ?? !next.has(id)) next.add(id)
+    else next.delete(id)
+    setExpanded(next)
+    saveLayout({ view: 'folders', expanded: [...next] })
+  }, [expanded])
+  const changeLayout = useCallback(async (layout) => {
+    if (viewRef.current.layout === layout && !viewRef.current.from) return
+    if (!(await leaveOpenNote())) return
+    releaseBack()
+    setViewNow({ layout, id: null, hold: null, focusOn: null, from: null })
+    saveLayout({ view: layout, expanded: [...expanded] })
+  }, [expanded, leaveOpenNote, releaseBack, setViewNow])
 
   // Delete a note: remove its canonical document via the collection (the runtime
   // queues the delete offline and drains it on reconnect), then sweep orphaned
@@ -658,19 +744,24 @@ export default function App({ appId }) {
     scheduleGc()
   }, [scheduleGc, setRecentlyDeletedNow])
 
+  // Leave the open note: back to the wall or tree it was opened from.
+  const showHome = useCallback(() => {
+    setViewNow((v) => ({ layout: v.from || v.layout, id: null, hold: null, focusOn: null, from: null }))
+  }, [setViewNow])
+
   const doDelete = useCallback(async (id) => {
     setConfirmId(null)
     if (draft && draft.meta.id === id) {
       // An uncommitted draft (never durably saved) — discarding it is not a
       // deletion of a persisted item, so it emits no item_deleted signal.
-      if (view.mode === 'editor' && view.id === id) popEditorNav()
+      releaseBack()
       setDraftNow(null)
-      setView({ mode: 'grid' })
+      showHome()
       return
     }
     const n = notes.find((x) => x.meta.id === id)
     if (n?.meta?.locked) {
-      setSaveError({ id, kind: 'delete', message: 'Allow edits before deleting this note.' })
+      setSaveError({ id, kind: 'delete', message: 'Unlock this note before deleting it.' })
       return
     }
     if (n) {
@@ -686,13 +777,10 @@ export default function App({ appId }) {
     }
     // index.json is rewritten by the committed-notes effect; no write inside the updater.
     setNotesNow((prev) => prev.filter((note) => note.meta.id !== id))
-    setView((v) => {
-      if (v.mode === 'editor' && v.id === id) {
-        popEditorNav()
-        return { mode: 'grid' }
-      }
-      return v
-    })
+    if (viewRef.current.id === id) {
+      releaseBack()
+      showHome()
+    }
     if (n) {
       const pending = {
         note: { meta: n.meta, body: n.body },
@@ -703,7 +791,7 @@ export default function App({ appId }) {
       setRecentlyDeletedNow(pending)
       deleteUndoTimer.current = setTimeout(finishDeleteUndoWindow, 6500)
     }
-  }, [draft, notes, popEditorNav, queueDelete, view.id, view.mode, setDraftNow, setNotesNow, finishDeleteUndoWindow, setRecentlyDeletedNow])
+  }, [draft, notes, releaseBack, showHome, queueDelete, setDraftNow, setNotesNow, finishDeleteUndoWindow, setRecentlyDeletedNow])
 
   const undoDelete = useCallback(async () => {
     const pending = recentlyDeletedRef.current
@@ -731,52 +819,44 @@ export default function App({ appId }) {
     }
   }, [collection, setNotesNow, setRecentlyDeletedNow])
 
-  const leaveEditor = useCallback((fromShell = false) => {
-    if (!fromShell) popEditorNav()
-    else editorNavOwned.current = false
-  }, [popEditorNav])
-
-  const back = useCallback(async (fromShell = false) => {
-    const currentDraft = draftRef.current
-    if (currentDraft && currentDraft.meta.id === view.id) {
-      leaveEditor(fromShell)
-      setDraftNow(null)
-      setView({ mode: 'grid' })
-      return
+  // The editor calls this once its text is saved. `switching` means another note
+  // opens next, so only the blank-note cleanup applies. False keeps the note open.
+  const back = useCallback(async (fromShell = false, switching = false) => {
+    const { id } = viewRef.current
+    const leave = () => {
+      if (switching) return
+      if (fromShell) navRef.current = null
+      else releaseBack()
+      showHome()
     }
-    const n = notesRef.current.find((x) => x.meta.id === view.id)
+    const currentDraft = draftRef.current
+    if (currentDraft && currentDraft.meta.id === id) {
+      setDraftNow(null)
+      leave()
+      return true
+    }
+    const n = notesRef.current.find((x) => x.meta.id === id)
     if (n && !n.placeholder && isBlankNote(n.meta, n.body)) {
       try {
         await queueDelete(n.meta.id)
       } catch (err) {
         window.mobius?.signal?.('error', { message: err?.message ?? 'delete failed', source: 'deleteBlankNote' })
         setSaveError({ id: n.meta.id, kind: 'delete', message: 'Could not delete — the note is still here. Try again.' })
-        return
+        return false
       }
       // index.json is rewritten by the committed-notes effect; no write inside the updater.
-      leaveEditor(fromShell)
       setNotesNow((prev) => prev.filter((x) => x.meta.id !== n.meta.id))
-      setView({ mode: 'grid' })
-      return
     }
-    leaveEditor(fromShell)
-    setView({ mode: 'grid' })
-  }, [leaveEditor, view.id, queueDelete, setDraftNow, setNotesNow])
+    leave()
+    return true
+  }, [releaseBack, showHome, queueDelete, setDraftNow, setNotesNow])
 
   const shellBackRef = useRef(null)
-  shellBackRef.current = () => {
+  shellBackRef.current = async () => {
     const closeEditor = editorCloseRef.current
-    if (typeof closeEditor === 'function') closeEditor(true)
-    else back(true)
+    const left = typeof closeEditor === 'function' ? await closeEditor(true) : await back(true)
+    if (!left) ownBack() // the save was refused: the note stays open, and so does its Back
   }
-  useEffect(() => {
-    const onMessage = (event) => {
-      if (event.origin !== window.location.origin) return
-      if (event.data?.type === 'moebius:nav-back') shellBackRef.current?.()
-    }
-    window.addEventListener('message', onMessage)
-    return () => window.removeEventListener('message', onMessage)
-  }, [])
 
   // Keep the controlled search field immediate while the potentially large grid
   // update is interruptible. Combined with near-viewport card hydration, clearing
@@ -798,7 +878,7 @@ export default function App({ appId }) {
 
   // The editor only ever mounts an authoritative note (or an in-memory draft) —
   // never a cold-load placeholder; openEditor swaps placeholders out first.
-  const editing = view.mode === 'editor'
+  const editing = view.id
     ? (notes.find((n) => n.meta.id === view.id && !n.placeholder) || (draft && draft.meta.id === view.id ? draft : null))
     : null
   const editingIsDraft = !!(editing && draft && draft.meta.id === editing.meta.id)
@@ -814,23 +894,60 @@ export default function App({ appId }) {
     : !online ? 'Offline'
     : null
 
+  // While a card is edited its neighbours stay put, even if a save would re-sort
+  // them or the text stops matching the search (see wallSections).
+  const wallNotes = useMemo(() => {
+    const list = !view.hold ? visible : notes.filter((n) => n.meta.id === view.id || view.hold.some((h) => h.id === n.meta.id))
+    return editingIsDraft && !list.some((n) => n.meta.id === draft.meta.id) ? [draft, ...list] : list
+  }, [draft, editingIsDraft, notes, view.hold, view.id, visible])
+
+  const searching = !!deferredQuery.trim()
+  const deletingFolderRecord = folderById(folders, deletingFolder)
+  const deletingInto = folderById(folders, deletingFolderRecord?.parent)
+  const editor = editing && {
+    note: editing,
+    onSave: persist,
+    onBack: back,
+    onDelete: setConfirmId,
+    resolveAttachment: store.attachmentURL,
+    putAttachment: store.putAttachment,
+    status,
+    forceSave: failedSaveIds.has(editing.meta.id),
+    closeRequestRef: editorCloseRef,
+    actionsRef: editorActionsRef,
+    inactive: !!confirmId,
+    isDraft: editingIsDraft,
+    focusOn: view.focusOn,
+    folders,
+    onCreateFolder: createFolder,
+    onFolderUsed: markFolderUsed,
+    onOpenPage: openPage,
+  }
+  const pageOnly = view.layout === 'folders' && !!editing && !wide
+
   return (
-    <div className="nt-root">
+    <div className={`nt-root${wide ? ' is-wide' : ''}`} ref={rootRef}>
       <style>{CSS}</style>
       <ErrorBoundary>
       <div
         className="nt-home"
-        aria-hidden={editing ? 'true' : undefined}
-        inert={editing ? true : undefined}
+        aria-hidden={pageOnly ? 'true' : undefined}
+        inert={pageOnly ? true : undefined}
       >
-      <TopBar appId={appId} query={query} onQuery={setQuery} onCreate={createNote} />
+      <TopBar
+        appId={appId}
+        layout={view.layout}
+        onLayout={changeLayout}
+        query={query}
+        onQuery={setQuery}
+        onCreate={newNoteHere}
+      />
       {/* Closed-note save failure (a grid pin/color, or a back-out after a refused
           save) has no editor to show a status banner — surface it here so a
           dead-lettered write is never silently lost. The edit is kept in memory;
           re-opening the note lets the user retry. Mirrors the editor's honest
-          'Save failed' status; only shown when no editor is open (the editor's
-          own banner covers the open note). */}
-      {!editing && saveError && (
+          'Save failed' status; the open note shows its own. */}
+      {saveError && saveError.id !== editing?.meta.id && (
         <div className="nt-save-err" role="alert" aria-live="assertive">
           <span className="nt-save-err-msg">{saveError.message}</span>
           <button
@@ -841,43 +958,66 @@ export default function App({ appId }) {
           >Dismiss</button>
         </div>
       )}
-      <main className="nt-scroll">
-        {loading
-          ? <LoadingGrid />
-          : visible.length === 0
-            ? <EmptyState
-                filtered={!!deferredQuery.trim()}
-                unavailableOffline={!online && collectionUnavailable}
-                onCreate={createNote}
-                onClear={() => setQuery('')}
-              />
-            : <Grid
-                notes={visible}
-                onOpen={handleOpen}
-                onPin={togglePin}
-                onColor={setColor}
-                onLock={toggleLock}
-                onDelete={setConfirmId}
-                resolveAttachment={store.attachmentURL}
-              />}
-      </main>
-
+      {view.layout === 'wall' || loading
+        ? (
+          <main className="nt-scroll">
+            {loading
+              ? <LoadingGrid />
+              : wallNotes.length === 0
+                ? <EmptyState
+                    filtered={searching}
+                    unavailableOffline={!online && collectionUnavailable}
+                    onCreate={createNote}
+                    onClear={() => setQuery('')}
+                  />
+                : <Grid
+                    notes={wallNotes}
+                    hold={view.hold}
+                    editor={editor}
+                    folders={folders}
+                    onOpen={handleOpen}
+                    onPin={togglePin}
+                    onColor={setColor}
+                    onLock={toggleLock}
+                    onMove={moveNote}
+                    onCreateFolder={createFolder}
+                    onEditBody={editBody}
+                    onDelete={setConfirmId}
+                    resolveAttachment={store.attachmentURL}
+                  />}
+          </main>
+        )
+        : (
+          <FolderView
+            folders={folders}
+            notes={visible}
+            searching={searching}
+            openId={view.id}
+            expanded={expanded}
+            current={currentFolder}
+            onSelectFolder={selectFolder}
+            onOpenNote={openRow}
+            onNewNote={createNote}
+            onCreateFolder={createFolder}
+            onRenameFolder={renameFolder}
+            onDeleteFolder={askDeleteFolder}
+            onMoveNote={moveNote}
+          >
+            {wide && (
+              <main className="nt-page-pane">
+                {editor
+                  ? <EditorPanel key={editing.meta.id} {...editor} showBack={!!view.from} />
+                  : <p className="nt-page-hint">{notes.length ? 'Pick a note to read or edit it here.' : 'No notes yet. Your first one opens here.'}</p>}
+              </main>
+            )}
+          </FolderView>
+        )}
       </div>
 
-      {editing && (
-        <EditorPanel
-          note={editing}
-          onSave={persist}
-          onBack={back}
-          onDelete={setConfirmId}
-          resolveAttachment={store.attachmentURL}
-          putAttachment={store.putAttachment}
-          status={status}
-          forceSave={failedSaveIds.has(editing.meta.id)}
-          closeRequestRef={editorCloseRef}
-          inactive={!!confirmId}
-          isDraft={editingIsDraft}
-        />
+      {pageOnly && (
+        <main className="nt-page-cover">
+          <EditorPanel key={editing.meta.id} {...editor} toolsBelow />
+        </main>
       )}
 
       <ConfirmModal
@@ -890,6 +1030,15 @@ export default function App({ appId }) {
         danger
         onConfirm={() => doDelete(confirmId)}
         onCancel={() => setConfirmId(null)}
+      />
+      <ConfirmModal
+        open={!!deletingFolderRecord}
+        title="Delete folder?"
+        message={`No notes are deleted. Everything in “${deletingFolderRecord?.name}” moves ${deletingInto ? `to “${deletingInto.name}”` : 'out of the folder'}.`}
+        confirmLabel="Delete folder"
+        danger
+        onConfirm={() => deleteFolder(deletingFolder)}
+        onCancel={() => setDeletingFolder(null)}
       />
 
       {recentlyDeleted && (
@@ -913,7 +1062,7 @@ export default function App({ appId }) {
       {/* Silent when healthy: the pill mounts ONLY when offline, and not over the
           editor overlay (which shows its own 'Offline' status). Plain copy, no
           counts/timestamps. */}
-      {!online && view.mode !== 'editor' && !recentlyDeleted && (
+      {!online && !editing && !recentlyDeleted && (
         <div className="nt-sync-pill" role="status">Offline</div>
       )}
       </ErrorBoundary>
