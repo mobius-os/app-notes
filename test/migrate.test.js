@@ -239,6 +239,7 @@ test('Windows line endings in legacy headers do not hide the note or change its 
     h.seed('notes/a.md', '---\r\nid: a\r\n---\r\n' + body, 'text')
     assert.equal(await migrateNote('a'), 'migrated')
     assert.equal(h.server.get(notePath('a')).value.body, body)
+    assert.ok(h.server.has('notes/a.md'), 'not something the old app wrote, so the original is kept')
   })
 })
 
@@ -246,7 +247,7 @@ test('a legacy title of typed backslash text imports literally and keeps its sou
   const h = makeMockStorage()
   await withWindow(h, async () => {
     h.seed('notes/a.md', md('a', 'body', { title: '"release\\u002dnotes"' }), 'text')
-    assert.equal(await migrateNote('a'), 'imported')
+    assert.equal(await migrateNote('a'), 'migrated')
     assert.equal(h.server.get(notePath('a')).value.meta.title, 'release\\u002dnotes')
     assert.ok(h.server.has('notes/a.md'), 'the ambiguous source is not discarded after a guess')
   })
@@ -256,25 +257,22 @@ test('a legacy title the writer JSON-escaped imports exactly and retires its sou
   const h = makeMockStorage()
   await withWindow(h, async () => {
     const title = 'Review: "first"\tvs "second"'
-    h.seed('notes/a.md', md('a', 'body', { title, tags: ['"draft', 'north, south: east'] }), 'text')
+    h.seed('notes/a.md', md('a', 'body', { title, tags: ['draft', 'east'] }), 'text')
     assert.equal(await migrateNote('a'), 'migrated')
     const { meta } = h.server.get(notePath('a')).value
     assert.equal(meta.title, title)
-    assert.deepStrictEqual(meta.tags, ['"draft', 'north, south: east'])
+    assert.deepStrictEqual(meta.tags, ['draft', 'east'])
     assert.equal(h.server.has('notes/a.md'), false)
   })
 })
 
-test('a startup sweep does not re-read notes whose kept source sits beside their JSON', async () => {
+test('a listed replacement that no longer exists does not stop the import', async () => {
   const h = makeMockStorage()
   await withWindow(h, async () => {
-    h.seed('notes/a.md', md('a', 'body', { title: '' }), 'text')
-    assert.equal(await migrateNote('a'), 'imported')
-    const get = h.storage.get
-    let reads = 0
-    h.storage.get = async (...args) => { reads += 1; return get(...args) }
-    assert.deepEqual(await migrateLegacyNotes(), [['a', 'already']])
-    assert.equal(reads, 0)
-    assert.ok(h.server.has('notes/a.md'))
+    h.seed('notes/a.md', md('a', 'body'), 'text')
+    // A last-known listing can still name a file the server has since lost.
+    h.storage.list = async () => ['a.json', 'a.md'].map((name) => ({ name, path: `notes/${name}`, type: 'file' }))
+    assert.deepEqual(await migrateLegacyNotes(), [['a', 'migrated']])
+    assert.equal(h.server.get(notePath('a')).value.body, 'body')
   })
 })

@@ -18,40 +18,31 @@
 //      (offline) write KEEPS the .md (queued is not proof of server arrival); a
 //      dead-lettered write KEEPS the .md and the next startup retries. So the .md
 //      is never removed unless its .json is provably on the server, and never
-//      when the legacy header could be read more than one way (the .md is then
-//      the only exact copy of what was typed).
+//      when its header could be read more than one way (isExactSource): the .md
+//      is then the only exact copy of what was typed.
 //
 // `list('notes')` returns BOTH .md and .json during the transition; the new
 // collection.list() ignores non-.json entries, so a half-migrated dir still
 // renders every already-converted note.
 
-import { parseFrontmatter } from './frontmatter.js'
+import { isExactSource, parseFrontmatter } from './frontmatter.js'
 import { notePath, legacyPath } from './note-doc.js'
 
 const S = () => window.mobius.storage
 
 const idFromMd = (name) => (name.endsWith('.md') ? name.slice(0, -3) : null)
 
-// Marks the create-only import write in the runtime's conflict context. A
-// refused import is not an edit: the existing note wins and the .md stays, so
-// the collection's conflict listener acknowledges it without a recovery copy.
+// Marks the import write in the runtime's conflict context. A refused import is not
+// an edit: the existing note wins and the .md stays, so the collection's conflict
+// listener settles it without a recovery copy. An edit made on top of a queued
+// import carries no such mark and is still recovered.
 const LEGACY_IMPORT = 'notes-legacy-import'
-const LEGACY_IMPORT_CONTEXT = { kind: LEGACY_IMPORT }
-
-export function isLegacyImportConflict(conflict) {
-  const context = conflict?.conflictContext
-  const intents = typeof S().conflictContextItems === 'function'
-    ? S().conflictContextItems(context)
-    : (context == null ? [] : [context])
-  return intents.length > 0 && intents.every((intent) => intent?.kind === LEGACY_IMPORT)
-}
+export const isLegacyImportConflict = (conflict) => conflict?.conflictContext?.kind === LEGACY_IMPORT
 
 // Migrate one legacy note id. Returns:
-//   'migrated' — JSON written and the server CONFIRMED it (durability 'synced');
-//                only then is the legacy .md removed.
-//   'imported' — JSON written and server-confirmed, but the legacy header was
-//                ambiguous (parseFrontmatter), so the .md is KEPT as the exact
-//                source. collection.remove() deletes it with the note.
+//   'migrated' — JSON written and the server CONFIRMED it (durability 'synced').
+//                Only then is the .md removed, and only when it was read exactly;
+//                otherwise it stays until collection.remove() deletes the note.
 //   'queued'   — JSON durably outboxed offline (durability 'queued', guaranteed
 //                retry). The .md is KEPT: 'queued' is NOT proof the .json reached
 //                the server (the queued write can still dead-letter on drain). The
@@ -68,7 +59,7 @@ export function isLegacyImportConflict(conflict) {
 // Never throws.
 //
 // The .md is removed in EXACTLY ONE place — the 'synced' branch below, the single
-// run where this function parsed that .md unambiguously, wrote its content as
+// run where this function read that .md exactly, wrote its content as
 // the .json, AND the server confirmed the write. It is never removed on a local
 // get() (which overlays un-synced pending writes), never on 'queued', and never
 // by re-confirming a pre-existing .json. That is the invariant: a note's .md
@@ -83,7 +74,7 @@ export async function migrateNote(id) {
   let text
   try { text = await S().getText(legacyPath(id)) } catch { text = null }
   if (text == null) return 'skipped'
-  const { meta, body, ambiguous } = parseFrontmatter(text)
+  const { meta, body } = parseFrontmatter(text)
   if (!meta || !meta.id) return 'skipped'
 
   // A missing cached value is not proof of absence. Create only: a newer
@@ -93,13 +84,14 @@ export async function migrateNote(id) {
   // a dead-lettered write, which would delete the .md while the .json never landed.
   let res
   try { res = await S().durableWrite(notePath(id), { meta, body }, {
-    kind: 'json', ifNoneMatch: true, conflictContext: LEGACY_IMPORT_CONTEXT,
+    kind: 'json', ifNoneMatch: true, conflictContext: { kind: LEGACY_IMPORT },
   }) }
   catch { return 'deferred' } // dead-lettered — keep the .md, retry next startup
   if (res && res.durability === 'synced') {
-    if (ambiguous) return 'imported'
-    // Server CONFIRMED the .json. Only now is the .md fallback safe to remove.
-    try { await S().remove(legacyPath(id)) } catch {}
+    // Server CONFIRMED the .json. Only now may the .md fallback go.
+    if (isExactSource(text, { meta, body })) {
+      try { await S().remove(legacyPath(id)) } catch {}
+    }
     return 'migrated'
   }
   return 'queued' // durably outboxed but NOT server-confirmed — keep the .md
@@ -111,15 +103,12 @@ export async function migrateNote(id) {
 export async function migrateLegacyNotes() {
   let entries
   try { entries = await S().list('notes') } catch { return [] }
-  const files = (entries || []).filter((e) => e.type === 'file')
-  // A .md kept beside its .json (queued or ambiguous imports) is settled; skip
-  // the per-note read so kept sources don't slow every startup.
-  const listedJson = new Set(files.map((e) => e.name).filter((name) => name.endsWith('.json')))
   const results = []
-  for (const e of files) {
+  for (const e of entries || []) {
+    if (e.type !== 'file') continue
     const id = idFromMd(e.name)
     if (!id) continue
-    results.push([id, listedJson.has(`${id}.json`) ? 'already' : await migrateNote(id)])
+    results.push([id, await migrateNote(id)])
   }
   return results
 }

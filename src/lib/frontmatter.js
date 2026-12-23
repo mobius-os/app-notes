@@ -13,96 +13,55 @@ const FENCE = '---'
 // Order matters: a bare `true`/`false`/`null` is the keyword, not a string;
 // a fully-numeric token is a number; ISO date strings stay strings so they
 // round-trip byte-for-byte (notes store timestamps as ISO text, not Date).
-function parseScalar(raw, reading) {
+function parseScalar(raw) {
   const s = raw.trim()
   if (s === '') return ''
   if (s === 'true') return true
   if (s === 'false') return false
   if (s === 'null' || s === '~') return null
-  if (s.length >= 2 && (s[0] === '"' || s[0] === "'") && s[s.length - 1] === s[0]) {
-    return parseQuoted(s, reading)
+  if (s.length > 1 && (s[0] === '"' || s[0] === "'") && s[s.length - 1] === s[0]) {
+    // The writer quotes with JSON.stringify. Decode only text it would really have
+    // quoted that way; any other quoted text just loses its outer quotes.
+    try {
+      const decoded = JSON.parse(s)
+      if (serializeScalar(decoded) === s) return decoded
+    } catch {}
+    return s.slice(1, -1)
   }
   // Number: only when the whole token is numeric (so `2026-06-03…` stays a string).
   if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s)
   return s
 }
 
-// The legacy writer emitted a string verbatim unless serializeScalar() found
-// it ambiguous, and then wrote JSON.stringify(value). Valid JSON syntax alone
-// does not prove that branch ran: decode only when it reproduces the token
-// byte for byte, otherwise keep the historical reading (outer quotes stripped,
-// no escape processing). When the writer could also have emitted the token
-// verbatim, as typed text, the value is a guess and the reading says so.
-function parseQuoted(s, reading) {
-  let value = s.slice(1, -1)
-  if (s[0] === '"') {
-    try {
-      const decoded = JSON.parse(s)
-      if (serializeScalar(decoded) === s) value = decoded
-    } catch {}
-  }
-  if (serializeScalar(s) === s) reading.ambiguous = true
-  return value
-}
-
-// Index of the quote closing the string opened at `open`, or -1.
-function closingQuote(inner, open) {
-  const quote = inner[open]
-  for (let i = open + 1; i < inner.length; i++) {
-    if (quote === '"' && inner[i] === '\\') i++
-    else if (inner[i] === quote) return i
-  }
-  return -1
-}
-
-// Split a flow array's contents into element tokens. A quote protects commas
-// only when it opens an element and its closing quote ends that element; any
-// other quote is literal text (the legacy writer emitted the tag `"draft`
-// verbatim, so `["draft, next]` holds two tags).
+// Split a flow array at its commas. Only a complete double-quoted element protects
+// the commas inside it, because that is the only quoting the writer ever adds.
 function splitFlowArray(inner) {
   const tokens = []
-  let start = 0
-  for (;;) {
-    let from = start
-    const open = start + inner.slice(start).search(/\S|$/)
-    if (inner[open] === '"' || inner[open] === "'") {
-      const close = closingQuote(inner, open)
-      if (close !== -1 && /^\s*(,|$)/.test(inner.slice(close + 1))) from = close + 1
-    }
-    const comma = inner.indexOf(',', from)
-    if (comma === -1) return [...tokens, inner.slice(start)]
-    tokens.push(inner.slice(start, comma))
-    start = comma + 1
+  for (let rest = inner; ;) {
+    const [token] = /^\s*"(?:[^"\\]|\\.)*"\s*(?=,|$)/.exec(rest) || /^[^,]*/.exec(rest)
+    tokens.push(token)
+    if (token.length === rest.length) return tokens
+    rest = rest.slice(token.length + 1)
   }
 }
 
-function parseValue(raw, reading) {
+function parseValue(raw) {
   const s = raw.trim()
   if (s[0] === '[' && s[s.length - 1] === ']') {
     const inner = s.slice(1, -1).trim()
     if (inner === '') return []
-    return splitFlowArray(inner).map((token) => {
-      // A quoted element holding commas may instead be several verbatim tags
-      // whose own text began and ended with quotes.
-      const pieces = token.split(',').map((piece) => piece.trim())
-      if (pieces.length > 1 && pieces.every((piece) => serializeScalar(piece) === piece)) {
-        reading.ambiguous = true
-      }
-      return parseScalar(token, reading)
-    })
+    return splitFlowArray(inner).map(parseScalar)
   }
-  return parseScalar(s, reading)
+  return parseScalar(s)
 }
 
 // Split a document into its frontmatter block (if any) and the body. The body
 // keeps its own `---` lines intact — only a `---` fence in the first line opens
-// frontmatter, and the first subsequent lone `---` closes it. `ambiguous` is
-// true when the legacy writer could have produced the same header from
-// different values, so the source text is the only exact record.
+// frontmatter, and the first subsequent lone `---` closes it.
 export function parseFrontmatter(md) {
   const text = String(md)
   if (!text.startsWith('---\n') && !text.startsWith('---\r\n')) {
-    return {meta: {}, body: text, ambiguous: false}
+    return {meta: {}, body: text}
   }
   const lines = text.split('\n')
   // lines[0] is the opening fence. Find the closing fence.
@@ -115,10 +74,9 @@ export function parseFrontmatter(md) {
   }
   if (close === -1) {
     // No closing fence → treat the whole thing as body (malformed frontmatter).
-    return {meta: {}, body: text, ambiguous: false}
+    return {meta: {}, body: text}
   }
   const meta = {}
-  const reading = {ambiguous: false}
   for (let i = 1; i < close; i++) {
     const line = lines[i]
     if (line.trim() === '') continue
@@ -126,10 +84,10 @@ export function parseFrontmatter(md) {
     if (colon === -1) continue
     const key = line.slice(0, colon).trim()
     const value = line.slice(colon + 1)
-    meta[key] = parseValue(value, reading)
+    meta[key] = parseValue(value)
   }
   const body = lines.slice(close + 1).join('\n')
-  return {meta, body, ambiguous: reading.ambiguous}
+  return {meta, body}
 }
 
 // Serialize a scalar back to YAML text. Strings that could be misread on parse
@@ -177,4 +135,16 @@ export function serializeNote(meta, body) {
   const keys = orderedKeys(meta)
   const yaml = keys.map((k) => `${k}: ${serializeValue(meta[k])}`).join('\n')
   return `${FENCE}\n${yaml}\n${FENCE}\n${String(body)}`
+}
+
+// Is `text` certain to mean exactly these values? Writing them back must give the
+// same bytes, and no quote may be open to a second reading: the writer never escaped
+// a title typed as `"a"`, so it looks just like one it quoted itself. An empty value is
+// taken at face value: `""` is every untitled note, not a title of two quote marks.
+export function isExactSource(text, {meta, body}) {
+  return serializeNote(meta, body) === text && Object.values(meta).every((value) => {
+    const token = serializeValue(value)
+    if (Array.isArray(value)) return !/["']/.test(token)
+    return value === '' || token === String(value) || serializeScalar(token) !== token
+  })
 }

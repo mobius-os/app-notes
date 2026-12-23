@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert'
-import {parseFrontmatter, serializeNote} from '../src/lib/frontmatter.js'
+import { isExactSource, parseFrontmatter, serializeNote } from '../src/lib/frontmatter.js'
 
 test('round-trips frontmatter + body', () => {
   const md = '---\nid: abc\ntitle: Hi\npinned: true\ntags: [a, b]\n---\n# Body\ntext'
@@ -74,45 +74,51 @@ test('body with a leading --- is not mistaken for frontmatter close', () => {
   assert.equal(body, 'intro\n\n---\n\noutro')
 })
 
+// What the old app would have written for these values, read back.
+const reread = (meta) => {
+  const text = serializeNote(meta, 'body')
+  const note = parseFrontmatter(text)
+  return { ...note, exact: isExactSource(text, note) }
+}
+
 test('quoted tags keep embedded commas and escapes alongside unquoted tags', () => {
-  const meta = { tags: ['plain', 'north, south', 'say "hi", please', "owner’s pick", 'other'] }
-  assert.deepStrictEqual(parseFrontmatter(serializeNote(meta, '')).meta, meta)
-  assert.deepStrictEqual(parseFrontmatter("---\ntags: ['a, b', c]\n---\n").meta.tags, ['a, b', 'c'])
+  const meta = { tags: ['plain', 'north, south', 'say "hi", please', 'owner’s pick', 'other'] }
+  assert.deepStrictEqual(reread(meta).meta, meta)
 })
 
 test('titles escaped by the legacy serializer are decoded exactly once', () => {
-  const meta = { title: 'Review: "first" vs "second"' }
-  assert.deepStrictEqual(parseFrontmatter(serializeNote(meta, '')).meta, meta)
+  const meta = { title: 'Review: "first"\tvs "second"' }
+  assert.deepStrictEqual(reread(meta).meta, meta)
+  assert.equal(reread(meta).exact, true)
 })
 
-test('a literal leading quote in a bare tag keeps the tags after it', () => {
-  for (const quote of ['"', "'"]) {
-    const meta = { tags: [`${quote}draft`, 'next', 'final'] }
-    const parsed = parseFrontmatter(serializeNote(meta, ''))
-    assert.deepStrictEqual(parsed.meta, meta)
-    assert.equal(parsed.ambiguous, false)
+test('a quote typed in one tag never swallows the tags around it', () => {
+  for (const tags of [
+    ['"draft', 'next', 'final'],
+    ["'draft", 'next', 'final'],
+    ["'draft", 'owner: qa', "final'"],
+    ['"draft', 'owner: qa', 'final'],
+  ]) assert.deepStrictEqual(reread({ tags }).meta.tags, tags)
+})
+
+test('typed text that merely looks like JSON is not decoded', () => {
+  assert.equal(reread({ title: '"release\\u002dnotes"' }).meta.title, 'release\\u002dnotes')
+})
+
+test('a source is exact only when nothing else could have produced it', () => {
+  const same = (a, b) => assert.equal(serializeNote(a, 'body'), serializeNote(b, 'body'))
+  same({ title: '\t' }, { title: '"\\t"' })
+  assert.equal(reread({ title: '\t' }).exact, false)
+  same({ tags: ['north, south'] }, { tags: ['"north', 'south"'] })
+  assert.equal(reread({ tags: ['north, south'] }).exact, false)
+  assert.equal(reread({ title: '"quoted"' }).exact, false)
+  assert.equal(reread({ title: 'two\nlines' }).exact, false, 'a line break in a title was never escaped')
+
+  const ordinary = {
+    id: 'a', title: 'Plan: day 1', pinned: false, color: null, tags: ['work', 'home'],
+    created: '2026-06-03T10:00:00.000Z', mobius_rev: 3, attachments: ['attachments/abc.png'],
   }
-})
-
-test('JSON escapes are decoded only where the legacy writer produced them', () => {
-  // Typed text that merely looks like JSON was written verbatim.
-  const literal = parseFrontmatter(serializeNote({ title: '"release\\u002dnotes"' }, ''))
-  assert.equal(literal.meta.title, 'release\\u002dnotes')
-  assert.equal(literal.ambiguous, true, 'the quotes may have been typed, so the reading is a guess')
-
-  const escaped = parseFrontmatter(serializeNote({ title: 'Plan: "a"\tb' }, ''))
-  assert.equal(escaped.meta.title, 'Plan: "a"\tb')
-  assert.equal(escaped.ambiguous, false)
-})
-
-test('a header the legacy writer could produce from different values is ambiguous', () => {
-  const tab = serializeNote({ title: '\t' }, '')
-  assert.equal(serializeNote({ title: '"\\t"' }, ''), tab)
-  assert.equal(parseFrontmatter(tab).ambiguous, true)
-
-  const quotedTag = serializeNote({ tags: ['north, south'] }, '')
-  assert.equal(serializeNote({ tags: ['"north', 'south"'] }, ''), quotedTag)
-  assert.equal(parseFrontmatter(quotedTag).ambiguous, true)
-
-  assert.equal(parseFrontmatter(serializeNote({ title: 'Plain', tags: ['a: b, c'] }, '')).ambiguous, false)
+  assert.deepStrictEqual(reread(ordinary).meta, ordinary)
+  assert.equal(reread(ordinary).exact, true)
+  assert.equal(reread({ ...ordinary, title: '' }).exact, true, 'an untitled note')
 })
