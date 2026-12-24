@@ -104,7 +104,11 @@
       "attachments",
       "keep",
       "pins",
-      "writing"
+      "writing",
+      "preview",
+      "editor",
+      "folders",
+      "latex"
     ],
     "screenshots": [
       {
