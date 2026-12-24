@@ -31,7 +31,7 @@ const inBlock = (selector) => new RegExp(`\\${selector}\\s*\\{[^}]*`)
 
 test('filled buttons pair a theme fill with its own foreground and no hardcoded white', () => {
   assert.match(CSS, new RegExp(inBlock('.nt-new-note-btn').source + 'background:\\s*var\\(--strong-fill[^;]*;\\s*color:\\s*var\\(--strong-fg'), '.nt-new-note-btn uses the strong pair')
-  assert.match(CSS, new RegExp(inBlock('.nt-modal-confirm').source + 'color:\\s*var\\(--accent-fg\\)'), '.nt-modal-confirm foreground is --accent-fg')
+  assert.match(CSS, new RegExp(inBlock('.nt-modal-confirm').source + 'background:\\s*var\\(--btn-fill[^;]*;\\s*color:\\s*var\\(--text\\)'), '.nt-modal-confirm pairs the button fill with --text')
   assert.doesNotMatch(CSS, /color:\s*#f/i, 'no `color: #fff/#ffffff` hardcoded fill foreground remains')
 })
 

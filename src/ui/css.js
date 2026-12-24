@@ -128,7 +128,7 @@ export const CSS = `
 }
 .nt-search:focus, .nt-search:focus-visible { outline: none; }
 .nt-search-wrap:focus-within {
-  border-color: var(--focus-edge, var(--accent));
+  border-color: var(--focus-edge, color-mix(in srgb, var(--text) 40%, var(--border)));
   background: var(--surface);
 }
 .nt-search::placeholder { color: color-mix(in srgb, var(--text) 14%, var(--muted)); }
@@ -611,7 +611,7 @@ div.nt-row-main { cursor: default; }
 }
 .nt-name-field {
   flex: 1; min-width: 0; height: 30px; padding: 0 7px; margin-left: -8px;
-  border: 1px solid var(--focus-edge, var(--accent)); border-radius: 7px;
+  border: 1px solid var(--focus-edge, color-mix(in srgb, var(--text) 40%, var(--border))); border-radius: 7px;
   background: var(--bg); color: var(--text); font: 450 16px/1 var(--font);
 }
 .nt-name-field:focus-visible { outline: none; }
@@ -667,13 +667,12 @@ div.nt-row-main { cursor: default; }
   border: 1px solid var(--border); background: transparent; color: var(--text);
 }
 .nt-modal-confirm {
-  border: none; color: var(--accent-fg); background: var(--accent-hover, var(--accent)); font-weight: 600;
-  /* --accent-fg is the legal foreground on the platform's filled action tokens
-     (no hex fallback — a custom light theme may set it dark). */
+  border: none; background: var(--btn-fill, var(--surface-2)); color: var(--text); font-weight: 700;
+  box-shadow: inset 0 0 0 1px var(--btn-edge, color-mix(in srgb, var(--text) 12%, transparent));
 }
 .nt-modal-confirm.is-danger {
   background: color-mix(in srgb, var(--danger) 78%, var(--text));
-  color: var(--bg);
+  color: var(--bg); box-shadow: none;
 }
 /* /mobius-ui:Sheet */
 
