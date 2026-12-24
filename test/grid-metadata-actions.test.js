@@ -35,6 +35,8 @@ let App, shim, storage
 
 before(async () => {
   if (!HAVE_RUNTIME) return
+  // Loaded before any stub `window`: its fake IndexedDB then installs IDBKeyRange globally, as a browser does.
+  await import(HARNESS)
   await bundleForRender({
     entry: resolve(ROOT, 'src/app.jsx'),
     outfile: BUNDLE,
