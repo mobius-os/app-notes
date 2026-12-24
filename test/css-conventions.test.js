@@ -31,16 +31,19 @@ const inBlock = (selector) => new RegExp(`\\${selector}\\s*\\{[^}]*`)
 
 test('filled buttons pair a theme fill with its own foreground and no hardcoded white', () => {
   assert.match(CSS, new RegExp(inBlock('.nt-new-note-btn').source + 'background:\\s*var\\(--strong-fill[^;]*;\\s*color:\\s*var\\(--strong-fg'), '.nt-new-note-btn uses the strong pair')
-  assert.match(CSS, new RegExp(inBlock('.nt-modal-confirm').source + 'color:\\s*var\\(--accent-fg\\)'), '.nt-modal-confirm foreground is --accent-fg')
+  assert.match(CSS, new RegExp(inBlock('.nt-modal-confirm').source + 'background:\\s*var\\(--btn-fill[^;]*;\\s*color:\\s*var\\(--text\\)'), '.nt-modal-confirm pairs the button fill with --text')
   assert.doesNotMatch(CSS, /color:\s*#f/i, 'no `color: #fff/#ffffff` hardcoded fill foreground remains')
 })
 
 test('small icon/alert/modal buttons meet the 44px touch floor', () => {
   assert.match(CSS, new RegExp(inBlock('.nt-icon-btn').source + 'width:\\s*44px'), '.nt-icon-btn is a 44px hit target')
-  assert.match(CSS, new RegExp(inBlock('.nt-modal-btn').source + 'min-height:\\s*44px'), '.nt-modal-btn is >= 44px')
-  assert.match(CSS, new RegExp(inBlock('.nt-save-err-btn').source + 'min-height:\\s*44px'), '.nt-save-err-btn is >= 44px')
+  // Text buttons are 36px to the eye; on touch screens a ::after reaches 5px past each edge.
+  for (const selector of ['.nt-modal-btn', '.nt-save-err-btn', '.nt-empty-action']) {
+    assert.match(CSS, new RegExp(inBlock(selector).source + 'min-height:\\s*var\\(--card-action-height, 36px\\)'), `${selector} is a 36px button`)
+    assert.match(CSS, new RegExp(inBlock(selector).source + 'position:\\s*relative'), `${selector} anchors its touch area`)
+  }
+  assert.match(CSS, /@media \(any-pointer: coarse\) \{\s*\.nt-empty-action::after, \.nt-modal-btn::after, \.nt-save-err-btn::after \{ content: ''; position: absolute; inset: -5px 0; \}/, 'touch screens reach 44px around the 36px text buttons')
   assert.match(CSS, new RegExp(inBlock('.nt-new-note-btn').source + 'height:\\s*44px'), '.nt-new-note-btn is 44px')
-  assert.match(CSS, new RegExp(inBlock('.nt-empty-action').source + 'min-height:\\s*44px'), '.nt-empty-action is >= 44px')
   assert.match(CSS, new RegExp(inBlock('.nt-cm-checkbox-hit').source + 'height:\\s*44px'), 'editor checkbox hit target is 44px')
   assert.match(CSS, new RegExp(inBlock('.nt-cm-file-chip').source + 'min-height:\\s*44px'), 'editor file chip is >= 44px')
   assert.match(WIDGETS, /className = 'nt-cm-checkbox-hit'/, 'checkbox widget uses the 44px hit-target class')
