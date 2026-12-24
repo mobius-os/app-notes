@@ -96,7 +96,7 @@
   "store": {
     "category": "productivity",
     "tagline": "Markdown notes with checklists, images, and search.",
-    "description": "Markdown notes that render as you type, with checklists, pins, colors, search, and images.",
+    "description": "Write Markdown notes with live LaTeX on a wall you edit in place, with folders, locks, checklists, pins, colors, search, images, and files.",
     "keywords": [
       "notes",
       "markdown",
@@ -105,10 +105,7 @@
       "keep",
       "pins",
       "writing",
-      "preview",
-      "editor",
-      "folders",
-      "latex"
+      "preview"
     ],
     "screenshots": [
       {
