@@ -92,5 +92,27 @@
     "reads": true,
     "writes": "queued",
     "execution": "full"
+  },
+  "store": {
+    "category": "productivity",
+    "tagline": "Markdown notes with checklists, images, and search.",
+    "description": "Write Markdown notes with live LaTeX on a wall you edit in place, with folders, locks, checklists, pins, colors, search, images, and files.",
+    "keywords": [
+      "notes",
+      "markdown",
+      "checklists",
+      "attachments",
+      "keep",
+      "pins",
+      "writing",
+      "preview"
+    ],
+    "screenshots": [
+      {
+        "src": "static/store/notes-screen.webp",
+        "alt": "Standalone Notes app screen",
+        "label": "Pin checklists and ideas in a calm, searchable workspace."
+      }
+    ]
   }
 }
