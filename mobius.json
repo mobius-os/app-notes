@@ -92,5 +92,25 @@
     "reads": true,
     "writes": "queued",
     "execution": "full"
+  },
+  "store": {
+    "category": "productivity",
+    "tagline": "Markdown notes with checklists, images, and search.",
+    "description": "Markdown notes that render as you type, with checklists, pins, colors, search, and images.",
+    "keywords": [
+      "notes",
+      "markdown",
+      "checklists",
+      "attachments",
+      "keep",
+      "pins"
+    ],
+    "screenshots": [
+      {
+        "src": "static/store/notes-screen.webp",
+        "alt": "Standalone Notes app screen",
+        "label": "Pin checklists and ideas in a calm, searchable workspace."
+      }
+    ]
   }
 }
