@@ -253,20 +253,22 @@ export const CSS = `
   font-size: 13.5px; line-height: 1.5; color: var(--muted);
 }
 .nt-empty-action {
-  min-height: 44px; margin-top: 18px; padding: 9px 16px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border: none; border-radius: 10px;
-  background: var(--strong-fill, var(--text)); color: var(--strong-fg, var(--bg));
-  font: 650 14px/1 var(--font); cursor: pointer;
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  width: fit-content; min-height: var(--card-action-height, 36px); padding: 0 var(--card-action-pad, 16px);
+  border-radius: var(--card-action-radius, 9px);
+  font: 600 var(--card-action-font, 14px)/1.2 var(--font); white-space: nowrap; cursor: pointer;
+  margin-top: 18px; min-width: var(--card-action-min-width, 104px);
+  border: 1px solid var(--btn-edge, color-mix(in srgb, var(--text) 12%, transparent));
+  background: var(--btn-fill, var(--surface-2)); color: var(--text);
   -webkit-tap-highlight-color: transparent; touch-action: manipulation;
-  transition: filter 0.14s ease, transform 0.12s ease;
+  transition: background 0.14s ease, transform 0.12s ease;
 }
-@media (hover: hover) { .nt-empty-action:hover { filter: brightness(0.94); } }
+@media (hover: hover) { .nt-empty-action:hover { background: var(--btn-fill-hover, color-mix(in srgb, var(--text) 12%, var(--surface-2))); } }
 .nt-empty-action:active { transform: scale(0.97); }
 .nt-empty-action--secondary {
-  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  border-color: var(--border); background: transparent;
 }
-@media (hover: hover) { .nt-empty-action--secondary:hover { filter: none; background: var(--surface-2, var(--surface)); } }
+@media (hover: hover) { .nt-empty-action--secondary:hover { background: var(--nt-hover, var(--hover-wash, color-mix(in srgb, var(--text) 6%, transparent))); } }
 /* /mobius-ui:Empty */
 
 /* ── Wall ───────────────────────────────────────────────────────────────── */
@@ -655,10 +657,10 @@ div.nt-row-main { cursor: default; }
 }
 .nt-modal-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
 .nt-modal-btn {
-  min-height: 44px;
-  display: inline-flex; align-items: center; justify-content: center;
-  padding: 9px 16px; border-radius: 10px;
-  font-size: 14px; cursor: pointer; font-family: var(--font);
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  width: fit-content; min-height: var(--card-action-height, 36px); padding: 0 var(--card-action-pad, 16px);
+  border-radius: var(--card-action-radius, 9px);
+  font: 600 var(--card-action-font, 14px)/1.2 var(--font); white-space: nowrap; cursor: pointer;
   -webkit-tap-highlight-color: transparent; touch-action: manipulation;
   transition: transform 0.1s ease;
 }
@@ -667,12 +669,10 @@ div.nt-row-main { cursor: default; }
   border: 1px solid var(--border); background: transparent; color: var(--text);
 }
 .nt-modal-confirm {
-  border: none; background: var(--btn-fill, var(--surface-2)); color: var(--text); font-weight: 700;
-  box-shadow: inset 0 0 0 1px var(--btn-edge, color-mix(in srgb, var(--text) 12%, transparent));
+  border: 1px solid var(--btn-edge, color-mix(in srgb, var(--text) 12%, transparent)); background: var(--btn-fill, var(--surface-2)); color: var(--text);
 }
 .nt-modal-confirm.is-danger {
-  background: color-mix(in srgb, var(--danger) 78%, var(--text));
-  color: var(--bg); box-shadow: none;
+  border-color: transparent; background: var(--danger-fill, var(--danger)); color: var(--accent-fg);
 }
 /* /mobius-ui:Sheet */
 
@@ -877,12 +877,17 @@ div.nt-row-main { cursor: default; }
 }
 .nt-save-err-msg { flex: 1; }
 .nt-save-err-btn {
-  min-height: 44px;
-  display: inline-flex; align-items: center; justify-content: center;
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  width: fit-content; min-height: var(--card-action-height, 36px); padding: 0 var(--card-action-pad, 16px);
+  border-radius: var(--card-action-radius, 9px);
+  font: 600 var(--card-action-font, 14px)/1.2 var(--font); white-space: nowrap; cursor: pointer;
   border: 1px solid var(--nt-danger-ink); background: transparent; color: var(--nt-danger-ink);
-  border-radius: 8px; padding: 4px 12px; font-size: 12px; cursor: pointer;
-  flex-shrink: 0; font-family: var(--font);
+  flex-shrink: 0;
   -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+/* 36px text buttons keep a 44px touch target without growing. */
+@media (any-pointer: coarse) {
+  .nt-empty-action::after, .nt-modal-btn::after, .nt-save-err-btn::after { content: ''; position: absolute; inset: -5px 0; }
 }
 /* ── Grid offline pill (mobius-ui:SyncPill v2) ──────────────────────────── */
 /* SILENT WHEN HEALTHY: mounted ONLY while offline (never "Saving"/pending

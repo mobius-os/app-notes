@@ -37,10 +37,13 @@ test('filled buttons pair a theme fill with its own foreground and no hardcoded 
 
 test('small icon/alert/modal buttons meet the 44px touch floor', () => {
   assert.match(CSS, new RegExp(inBlock('.nt-icon-btn').source + 'width:\\s*44px'), '.nt-icon-btn is a 44px hit target')
-  assert.match(CSS, new RegExp(inBlock('.nt-modal-btn').source + 'min-height:\\s*44px'), '.nt-modal-btn is >= 44px')
-  assert.match(CSS, new RegExp(inBlock('.nt-save-err-btn').source + 'min-height:\\s*44px'), '.nt-save-err-btn is >= 44px')
+  // Text buttons are 36px to the eye; on touch screens a ::after reaches 5px past each edge.
+  for (const selector of ['.nt-modal-btn', '.nt-save-err-btn', '.nt-empty-action']) {
+    assert.match(CSS, new RegExp(inBlock(selector).source + 'min-height:\\s*var\\(--card-action-height, 36px\\)'), `${selector} is a 36px button`)
+    assert.match(CSS, new RegExp(inBlock(selector).source + 'position:\\s*relative'), `${selector} anchors its touch area`)
+  }
+  assert.match(CSS, /@media \(any-pointer: coarse\) \{\s*\.nt-empty-action::after, \.nt-modal-btn::after, \.nt-save-err-btn::after \{ content: ''; position: absolute; inset: -5px 0; \}/, 'touch screens reach 44px around the 36px text buttons')
   assert.match(CSS, new RegExp(inBlock('.nt-new-note-btn').source + 'height:\\s*44px'), '.nt-new-note-btn is 44px')
-  assert.match(CSS, new RegExp(inBlock('.nt-empty-action').source + 'min-height:\\s*44px'), '.nt-empty-action is >= 44px')
   assert.match(CSS, new RegExp(inBlock('.nt-cm-checkbox-hit').source + 'height:\\s*44px'), 'editor checkbox hit target is 44px')
   assert.match(CSS, new RegExp(inBlock('.nt-cm-file-chip').source + 'min-height:\\s*44px'), 'editor file chip is >= 44px')
   assert.match(WIDGETS, /className = 'nt-cm-checkbox-hit'/, 'checkbox widget uses the 44px hit-target class')
