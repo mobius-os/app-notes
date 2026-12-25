@@ -1,7 +1,7 @@
 {
   "id": "notes",
   "name": "Notes",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Markdown notes with live LaTeX on a wall you edit in place, with folders, locks, checklists, colors, search, and images.",
   "author": "mobius-os",
   "license": "MIT",
@@ -20,6 +20,7 @@
     "src/lib/caret.js",
     "src/lib/collection.js",
     "src/lib/folders.js",
+    "src/lib/from-chat.js",
     "src/lib/frontmatter.js",
     "src/lib/hash.js",
     "src/lib/index-cache.js",
@@ -45,6 +46,7 @@
     "src/ui/FolderView.jsx",
     "src/ui/Grid.jsx",
     "src/ui/Masonry.jsx",
+    "src/ui/SaveFromChat.jsx",
     "src/ui/TopBar.jsx",
     "src/ui/colors.js",
     "src/ui/css.js",
@@ -87,6 +89,14 @@
       "folders": "folders/<id>.json { id, name, parent, usedAt }; a note names its folder in meta.folder",
       "attachments": "attachments/"
     }
+  },
+  "contributes": {
+    "actions": [
+      {"id": "save", "title": "Save to Notes", "in": ["message"], "opens": "saver"}
+    ],
+    "components": [
+      {"id": "saver", "title": "Save to Notes"}
+    ]
   },
   "offline": {
     "reads": true,

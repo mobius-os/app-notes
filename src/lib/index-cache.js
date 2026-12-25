@@ -68,6 +68,15 @@ export function buildIndex(notes) {
   return {notes: entries}
 }
 
+// The index with one note added or replaced, for a note written outside the open
+// app (Save to Notes), so an offline start shows it before the full list arrives.
+export function withNote(index, note) {
+  const entries = index && Array.isArray(index.notes) ? index.notes : []
+  const next = [toEntry(note), ...entries.filter((e) => e && e.id !== note.meta.id)]
+  next.sort(byPinnedThenUpdatedDesc)
+  return {notes: next}
+}
+
 // Alias used by the reconcile/storage layers when they rebuild the cache from
 // the canonical files on disk. Same pure projection — named for the call site.
 export function rebuildFromFiles(arr) {

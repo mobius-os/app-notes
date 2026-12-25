@@ -16,6 +16,7 @@
 
 import { notePath, legacyPath } from './note-doc.js'
 import { isLegacyImportConflict } from './migrate.js'
+import { isSaveFromChatConflict } from './from-chat.js'
 
 const S = () => window.mobius.storage
 const READ_BATCH_SIZE = 8
@@ -56,12 +57,13 @@ function makeChains() {
   }
 }
 
-async function writeJson(path, value, { version, conditional = false } = {}) {
+async function writeJson(path, value, { version, conditional = false, conflictContext } = {}) {
   const storage = S()
   if (typeof storage.durableWrite === 'function') {
     return storage.durableWrite(path, value, {
       kind: 'json',
       ...(conditional ? (version ? { ifMatch: version } : { ifNoneMatch: true }) : {}),
+      ...(conflictContext ? { conflictContext } : {}),
     })
   }
   const result = await storage.set(path, value)
@@ -130,6 +132,8 @@ export function makeNoteCollection({ onWrite = () => {} } = {}) {
         // A refused legacy import is already resolved: the existing note won
         // and migrateNote kept the .md. Copying it would duplicate the note.
         if (isLegacyImportConflict(conflict)) return true
+        // A refused Save to Notes means that note is already saved.
+        if (isSaveFromChatConflict(conflict)) return true
         onWrite() // a conflict left from an earlier session is replayed here at start, too
         const key = String(conflict.writeId)
         if (recoveriesInFlight.has(key)) return recoveriesInFlight.get(key)
@@ -315,6 +319,15 @@ export function makeNoteCollection({ onWrite = () => {} } = {}) {
     })
   }
 
+  // Write a note that must not exist yet. Nothing is read first, so it works
+  // offline for a note this device has never seen; the server refuses it if the
+  // note exists, and `conflictContext` tells the conflict listener why.
+  function create(id, value, { conflictContext } = {}) {
+    onWrite()
+    const path = primaryPath(id)
+    return withChain(path, () => save(id, path, value, { conditional: supportsConflictRecovery, conflictContext }))
+  }
+
   // Change part of a note that already exists. `fn` gets the document as it is now
   // and may be async. Resolves null, writing nothing, when the note is gone.
   function change(id, fn) {
@@ -363,5 +376,5 @@ export function makeNoteCollection({ onWrite = () => {} } = {}) {
     })
   }
 
-  return { list, load, update, change, remove, notePath, destroy: detachConflict }
+  return { list, load, update, create, change, remove, notePath, destroy: detachConflict }
 }

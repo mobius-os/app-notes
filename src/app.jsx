@@ -37,6 +37,7 @@ import ConfirmModal from './ui/ConfirmModal.jsx'
 import { Icon } from './ui/icons.jsx'
 import { idleDocumentPath } from './lib/runtime-compat.js'
 import { noteDisplayName } from './lib/note-label.js'
+import { noteIdFromIntent } from './lib/from-chat.js'
 
 // A no-op document handle: the value the open-note hook returns under the
 // unit-test harness, where window.mobius
@@ -504,6 +505,26 @@ export default function App({ appId }) {
     if (!(await leaveOpenNote())) return
     showNote(id, { layout, ...options })
   }, [ensureAuthoritative, leaveOpenNote, showNote])
+
+  // `note:<id>` (Save to Notes offers it) opens that note. It may be newer than
+  // this view's list, when Notes was already open, so it is read first.
+  const openNoteRef = useRef(openNote)
+  openNoteRef.current = openNote
+  useEffect(() => {
+    const onIntent = async (event) => {
+      if (event.source !== window.parent || event.data?.type !== 'moebius:app-intent') return
+      const id = noteIdFromIntent(event.data.intent)
+      if (!id) return
+      if (!notesRef.current.some((n) => n.meta.id === id)) {
+        const loaded = await collection.load(id).catch(() => null)
+        if (!loaded) return
+        setNotesNow((prev) => (prev.some((n) => n.meta.id === id) ? prev : [loaded, ...prev]))
+      }
+      openNoteRef.current(id).catch(() => {})
+    }
+    window.addEventListener('message', onIntent)
+    return () => window.removeEventListener('message', onIntent)
+  }, [collection, setNotesNow])
 
   const revealFolder = useCallback((id) => {
     const trail = folderTrail(foldersRef.current, id).map((f) => f.id)
