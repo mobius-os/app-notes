@@ -62,7 +62,7 @@ function findEl(pred) {
 // The stubbed body Editor is the only element carrying value + onChange +
 // resolveAttachment; its `value` prop is EditorPanel's live `body` buffer.
 const editorEl = () => findEl((n) => n.props && 'value' in n.props && typeof n.props.onChange === 'function' && 'resolveAttachment' in n.props)
-const backBtn = () => findEl((n) => n.type === 'button' && n.props && n.props['aria-label'] === 'Back')
+const backBtn = () => findEl((n) => n.type === 'button' && n.props && n.props['aria-label'] === 'Back to Notes')
 const colorBtn = () => findEl((n) => n.type === 'button' && n.props && n.props['aria-label'] === 'Color')
 const colorPicker = () => findEl((n) => n.props && typeof n.props.onPick === 'function')
 

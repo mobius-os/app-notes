@@ -2,6 +2,7 @@
 // On a wide pane the tree stays beside the page; on a phone the page covers it.
 // Notes without a folder are listed after the folders, with no folder of their own.
 import { useState } from 'react'
+import { IconButton } from '@mobius/ui'
 import { folderLabel, treeRows } from '../lib/folders.js'
 import { noteDisplayName } from '../lib/note-label.js'
 import { normalizeColorName } from './colors.js'
@@ -35,9 +36,7 @@ function NameField({ initial = '', label, onDone }) {
 
 function RowTool({ icon, label, onClick, danger }) {
   return (
-    <button type="button" className={`nt-icon-btn${danger ? ' is-danger' : ''}`} aria-label={label} title={label} onClick={onClick}>
-      <Icon name={icon} size={16} />
-    </button>
+    <IconButton size="sm" color={danger ? 'danger' : undefined} label={label} icon={<Icon name={icon} size={16} />} onClick={onClick} />
   )
 }
 

@@ -166,7 +166,8 @@ function safeFind(pred) {
 const editorProps = () => safeFind((x) => typeof x.props?.editor?.onSave === 'function')?.props.editor || null
 // TopBar is a real (unstubbed) function component the shim doesn't render, so reach
 // its onQuery prop on the element to drive a search-query state change.
-const topBar = () => safeFind((n) => n.props && typeof n.props.onQuery === 'function')
+// The kit's frame takes it as its `header`.
+const topBar = () => safeFind((n) => typeof n.props?.header?.props?.onQuery === 'function')?.props.header
 
 test('grid mode uses the runtime idle-document contract instead of a sentinel file', async () => {
   shim.mount(() => App({ appId: '1', token: 't' }))
