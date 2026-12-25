@@ -985,6 +985,7 @@ ${TONE_CSS}
 .nt-saver-note { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
 .nt-saver-note.is-error { color: var(--danger-text, var(--text)); }
 .nt-saver-done { margin: 0; font-size: 14px; line-height: 1.4; font-weight: 600; }
+.nt-saver-done:empty { margin-bottom: -8px; }
 .nt-saver-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .nt-saver-row .nt-saver-note { flex: 1 1 140px; }
 .nt-saver-btn {

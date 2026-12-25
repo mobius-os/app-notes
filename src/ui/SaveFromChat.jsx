@@ -31,7 +31,9 @@ export default function SaveFromChat({ appId, session }) {
   const [queued, setQueued] = useState(false)
   const [id, setId] = useState(null)
   const busy = useRef(false)
+  const pressed = useRef(false)
   const root = useRef(null)
+  const doneButton = useRef(null)
   const collection = useMemo(() => makeNoteCollection(), [])
   useEffect(() => () => collection.destroy?.(), [collection])
 
@@ -60,10 +62,14 @@ export default function SaveFromChat({ appId, session }) {
     return () => { live = false }
   }, [item])
 
-  const done = () => report({ done: true })
+  // Save is gone once it has saved, so the keyboard moves on to Done.
+  useEffect(() => { if (status === 'saved' && pressed.current) doneButton.current?.focus() }, [status])
+
+  const done = () => { if (!busy.current) report({ done: true }) }
   const save = async () => {
     if (!item || busy.current || status === 'saved') return
     busy.current = true
+    pressed.current = true
     setStatus('saving')
     try {
       const noteId = id || await noteIdFor(item)
@@ -78,7 +84,8 @@ export default function SaveFromChat({ appId, session }) {
         ;({ result } = await collection.create(noteId, note, { conflictContext: { kind: SAVE_FROM_CHAT } }))
       } catch (err) {
         if (err?.status !== 412) throw err
-        setAlready(true) // saved meanwhile from somewhere else
+        // Saved meanwhile from somewhere else: that note stays as it is.
+        setAlready(true); setStatus('saved'); return
       }
       setQueued(result?.durability === 'queued')
       addToIndex(note).catch(() => {})
@@ -104,15 +111,10 @@ export default function SaveFromChat({ appId, session }) {
       <button type="button" className="nt-saver-btn" onClick={done}>Done</button>
     </div>
   } else if (status === 'saved') {
-    content = <>
-      <p className="nt-saver-done" role="status">
-        {already ? 'This is already in Notes.' : queued ? 'Saved to Notes. It syncs when you are back online.' : 'Saved to Notes.'}
-      </p>
-      <div className="nt-saver-row">
-        <button type="button" className="nt-saver-btn" onClick={open} disabled={!id}>Open note</button>
-        <button type="button" className="nt-saver-btn is-primary" onClick={done}>Done</button>
-      </div>
-    </>
+    content = <div className="nt-saver-row">
+      <button type="button" className="nt-saver-btn" onClick={open} disabled={!id}>Open note</button>
+      <button type="button" className="nt-saver-btn is-primary" ref={doneButton} onClick={done}>Done</button>
+    </div>
   } else {
     const body = bodyUnder(title, item.body)
     const lines = body.split('\n').length
@@ -121,11 +123,11 @@ export default function SaveFromChat({ appId, session }) {
       <input id="nt-saver-title" className="nt-saver-title" value={title} maxLength={120}
         placeholder="Untitled" autoComplete="off" onChange={(e) => setTitle(e.target.value)} />
       <div className={`nt-saver-preview${lines <= 5 && body.length < 320 ? ' is-short' : ''}`}
-        aria-label="What will be saved">{previewText(body)}</div>
+        role="group" aria-label="What will be saved">{previewText(body)}</div>
       <div className="nt-saver-row">
         {status === 'error' ? <p className="nt-saver-note is-error" role="alert">Could not save. Try again.</p>
           : item.clipped ? <p className="nt-saver-note">Only the first 200,000 characters fit in one note.</p> : null}
-        <button type="button" className="nt-saver-btn" onClick={done}>Cancel</button>
+        <button type="button" className="nt-saver-btn" onClick={done} disabled={status === 'saving'}>Cancel</button>
         <button type="submit" className="nt-saver-btn is-primary" disabled={status === 'saving'}>
           {status === 'saving' ? 'Saving…' : 'Save'}
         </button>
@@ -134,6 +136,9 @@ export default function SaveFromChat({ appId, session }) {
   }
   return <div ref={root} className="nt-saver" onKeyDown={onKeyDown}>
     <style>{CSS + FRAME_CSS}</style>
+    {/* Always here, so a screen reader hears it change. */}
+    <p className="nt-saver-done" role="status">{status !== 'saved' ? ''
+      : already ? 'This is already in Notes.' : queued ? 'Saved to Notes. It syncs when you are back online.' : 'Saved to Notes.'}</p>
     {content}
   </div>
 }

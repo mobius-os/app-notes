@@ -190,6 +190,7 @@ test('saved meanwhile somewhere else: the create is refused and it says it is al
   await render({ kind: 'message', chatId: 'c1', text: 'raced words' }, { h })
   submit(); await flush()
   assert.ok(byText('This is already in Notes.'))
+  assert.equal(h.server.has('index.json'), false, 'the other copy’s entry in the list is left alone')
 })
 
 test('a refused save says so and can be tried again', async () => {
