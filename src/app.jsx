@@ -19,6 +19,9 @@
 // a character-level merge or silently losing one version. See DESIGN.md.
 
 import React, { useState, useEffect, useMemo, useCallback, useRef, useDeferredValue } from 'react'
+import {
+  AppShell, Banner, Button, Card, ConfirmDialog, ContentContainer, EmptyState, ErrorState, Grid as KitGrid, Skeleton, Spinner,
+} from '@mobius/ui'
 import { CSS } from './ui/css.js'
 import { newNote, bumpRev, contentHash, isBlankNote, sameWriting } from './lib/note.js'
 import { notesFromIndex } from './lib/index-cache.js'
@@ -33,7 +36,7 @@ import TopBar from './ui/TopBar.jsx'
 import Grid from './ui/Grid.jsx'
 import FolderView from './ui/FolderView.jsx'
 import EditorPanel from './ui/EditorPanel.jsx'
-import ConfirmModal from './ui/ConfirmModal.jsx'
+import UndoToast from './ui/UndoToast.jsx'
 import { Icon } from './ui/icons.jsx'
 import { idleDocumentPath } from './lib/runtime-compat.js'
 import { noteDisplayName } from './lib/note-label.js'
@@ -73,60 +76,43 @@ const WIDE = 820
 
 function LoadingGrid() {
   return (
-    <div className="nt-loading-grid" role="status" aria-live="polite" aria-label="Loading notes">
-      <div className="nt-loading-label">
-        <span className="nt-spinner" aria-hidden="true" />
-        <span>Loading notes…</span>
-      </div>
-      <div className="nt-skeleton-grid" aria-hidden="true">
+    <ContentContainer className="nt-grid-wrap" role="status" aria-live="polite" aria-label="Loading notes">
+      <p className="nt-loading-label"><Spinner size={16} label="" />Loading notes…</p>
+      <KitGrid min={228} aria-hidden="true">
         {Array.from({ length: 6 }, (_, i) => (
-          <div className="nt-skeleton-card" key={i}>
-            <span className="nt-skeleton-line is-title" />
-            <span className="nt-skeleton-line" />
-            <span className="nt-skeleton-line" />
-            <span className="nt-skeleton-line is-short" />
-          </div>
+          <Card key={i} className="nt-skeleton-card">
+            <Skeleton width="72%" />
+            <Skeleton height={12} />
+            <Skeleton height={12} />
+            <Skeleton width="44%" height={12} />
+          </Card>
         ))}
-      </div>
-    </div>
+      </KitGrid>
+    </ContentContainer>
   )
 }
 
-function EmptyState({ filtered, unavailableOffline, onCreate, onClear }) {
+function NoNotes({ filtered, unavailableOffline, onCreate, onClear }) {
   return (
-    <div className="nt-empty">
-      <div className="nt-empty-icon"><Icon name={filtered ? 'search' : 'note'} size={26} /></div>
-      <div className="nt-empty-msg">{
-        filtered ? 'No matching notes'
-          : unavailableOffline ? 'No notes are available offline yet'
-            : 'No notes yet'
-      }</div>
-      <div className="nt-empty-hint">
-        {filtered
-          ? 'Try another word or clear search to return to your notes.'
-          : unavailableOffline
-            ? 'Reconnect to load your notes.'
-            : 'Jot a thought, a list, or a draft. Your agent can read and tidy them later.'}
-      </div>
-      {!filtered && (
-        <button type="button" className="nt-empty-action" onClick={() => onCreate()}>
-          New note
-        </button>
-      )}
-      {filtered && (
-        <button type="button" className="nt-empty-action nt-empty-action--secondary" onClick={onClear}>
-          Clear search
-        </button>
-      )}
-    </div>
+    <EmptyState
+      className="nt-empty"
+      icon={<Icon name={filtered ? 'search' : 'note'} size={24} />}
+      title={filtered ? 'No matching notes'
+        : unavailableOffline ? 'No notes are available offline yet'
+          : 'No notes yet'}
+      actions={filtered
+        ? <Button variant="outline" onClick={onClear}>Clear search</Button>
+        : <Button onClick={() => onCreate()}>New note</Button>}
+    >
+      {filtered
+        ? 'Try another word or clear search to return to your notes.'
+        : unavailableOffline
+          ? 'Reconnect to load your notes.'
+          : 'Jot a thought, a list, or a draft. Your agent can read and tidy them later.'}
+    </EmptyState>
   )
 }
 
-// A render error boundary around the app content: a crash in the grid/editor/preview
-// subtree emits a `error {source:'boundary'}` signal (so Reflection sees render
-// crashes, not just caught ones) and shows a plain recover-by-reopening message
-// instead of a blank frame. It can only catch errors thrown by its CHILDREN, which
-// is where the heavy render work (CodeMirror, markdown preview) lives.
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props)
@@ -141,10 +127,9 @@ class ErrorBoundary extends React.Component {
   render() {
     if (this.state.crashed) {
       return (
-        <div className="nt-empty" role="alert">
-          <div className="nt-empty-msg">Something went wrong</div>
-          <div className="nt-empty-hint">Close and reopen Notes to recover. Your notes are safe.</div>
-        </div>
+        <AppShell className="nt-root">
+          <ErrorState className="nt-empty">Close and reopen Notes to recover. Your notes are safe.</ErrorState>
+        </AppShell>
       )
     }
     return this.props.children
@@ -527,8 +512,8 @@ export default function App({ appId }) {
     const onKey = (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.repeat) return
       if (e.target.isContentEditable || e.target.closest?.('input, textarea, select')) return
-      if (document.querySelector('[role="dialog"], [role="radiogroup"]')) return
-      if (e.key === '/') rootRef.current?.querySelector('.nt-search')?.focus()
+      if (document.querySelector('dialog[open], [data-nt-popover]')) return
+      if (e.key === '/') rootRef.current?.querySelector('.nt-search input')?.focus()
       else if (e.key === 'n' || e.key === 'N') newNoteRef.current()
       else return
       e.preventDefault()
@@ -914,42 +899,48 @@ export default function App({ appId }) {
   const pageOnly = view.layout === 'folders' && !!editing && !wide
 
   return (
-    <div className={`nt-root${wide ? ' is-wide' : ''}`} ref={rootRef}>
-      <style>{CSS}</style>
-      <ErrorBoundary>
+    <>
+    <style>{CSS}</style>
+    <ErrorBoundary>
+    <AppShell
+      ref={rootRef}
+      width="wide"
+      className={`nt-root${wide ? ' is-wide' : ''}`}
+      bodyClassName="nt-body"
+      header={(
+        <TopBar
+          appId={appId}
+          layout={view.layout}
+          onLayout={changeLayout}
+          query={query}
+          onQuery={setQuery}
+          onCreate={newNoteHere}
+          aria-hidden={pageOnly ? 'true' : undefined}
+          inert={pageOnly ? true : undefined}
+        />
+      )}
+    >
       <div
         className="nt-home"
         aria-hidden={pageOnly ? 'true' : undefined}
         inert={pageOnly ? true : undefined}
       >
-      <TopBar
-        appId={appId}
-        layout={view.layout}
-        onLayout={changeLayout}
-        query={query}
-        onQuery={setQuery}
-        onCreate={newNoteHere}
-      />
       {/* A change made outside the open editor (a card's tools, a folder, a delete)
           that was refused has no editor status to show it, so it is reported here. */}
       {saveError && saveError.id !== editing?.meta.id && (
         <div className="nt-save-err" role="alert" aria-live="assertive">
-          <span className="nt-save-err-msg">{saveError.message}</span>
-          <button
-            type="button"
-            className="nt-save-err-btn"
-            onClick={() => setSaveError(null)}
-            aria-label="Dismiss save error"
-          >Dismiss</button>
+          <Banner tone="danger" dismissLabel="Dismiss save error" onDismiss={() => setSaveError(null)}>
+            <span className="nt-save-err-msg">{saveError.message}</span>
+          </Banner>
         </div>
       )}
       {view.layout === 'wall' || loading
         ? (
-          <main className="nt-scroll">
+          <div className="nt-scroll">
             {loading
               ? <LoadingGrid />
               : wallNotes.length === 0
-                ? <EmptyState
+                ? <NoNotes
                     filtered={searching}
                     unavailableOffline={!online && collectionUnavailable}
                     onCreate={createNote}
@@ -970,7 +961,7 @@ export default function App({ appId }) {
                     onDelete={setConfirmId}
                     resolveAttachment={store.attachmentURL}
                   />}
-          </main>
+          </div>
         )
         : (
           <FolderView
@@ -989,60 +980,44 @@ export default function App({ appId }) {
             onMoveNote={moveNote}
           >
             {wide && (
-              <main className="nt-page-pane">
+              <div className="nt-page-pane">
                 {editor
                   ? <EditorPanel key={editing.meta.id} {...editor} showBack={!!view.from} />
                   : <p className="nt-page-hint">{notes.length ? 'Pick a note to read or edit it here.' : 'No notes yet. Your first one opens here.'}</p>}
-              </main>
+              </div>
             )}
           </FolderView>
         )}
       </div>
 
       {pageOnly && (
-        <main className="nt-page-cover">
-          <EditorPanel key={editing.meta.id} {...editor} toolsBelow />
-        </main>
+        <div className="nt-page-cover">
+          <EditorPanel key={editing.meta.id} {...editor} backLabel={view.from ? 'Notes' : 'Folders'} toolsBelow />
+        </div>
       )}
 
-      <ConfirmModal
+      <ConfirmDialog
         open={!!confirmId}
         title={confirmIsDraft ? 'Discard draft?' : 'Delete note?'}
         message={confirmIsDraft
           ? 'This new note has not been saved.'
           : `“${confirmName}” will be removed. You can undo for a few seconds.`}
         confirmLabel={confirmIsDraft ? 'Discard' : 'Delete note'}
-        danger
+        tone="danger"
         onConfirm={() => doDelete(confirmId)}
         onCancel={() => setConfirmId(null)}
       />
-      <ConfirmModal
+      <ConfirmDialog
         open={!!deletingFolderRecord}
         title="Delete folder?"
         message={`No notes are deleted. Everything in “${deletingFolderRecord?.name}” moves ${deletingInto ? `to “${deletingInto.name}”` : 'out of the folder'}.`}
         confirmLabel="Delete folder"
-        danger
+        tone="danger"
         onConfirm={() => deleteFolder(deletingFolder)}
         onCancel={() => setDeletingFolder(null)}
       />
 
-      {recentlyDeleted && (
-        <div
-          className={`ma-toast nt-undo-toast${recentlyDeleted.error ? ' is-error' : ''}`}
-          role={recentlyDeleted.error ? 'alert' : 'status'}
-          aria-live={recentlyDeleted.error ? 'assertive' : 'polite'}
-        >
-          <span className="nt-undo-toast-copy">
-            {recentlyDeleted.error || `Deleted “${recentlyDeleted.label}”.`}
-          </span>
-          <button
-            type="button"
-            className="nt-undo-toast-action"
-            onClick={undoDelete}
-            disabled={recentlyDeleted.restoring}
-          >{recentlyDeleted.restoring ? 'Restoring…' : recentlyDeleted.error ? 'Try again' : 'Undo'}</button>
-        </div>
-      )}
+      <UndoToast deleted={recentlyDeleted} onUndo={undoDelete} />
 
       {/* Silent when healthy: the pill mounts ONLY when offline, and not over the
           editor overlay (which shows its own 'Offline' status). Plain copy, no
@@ -1050,7 +1025,8 @@ export default function App({ appId }) {
       {!online && !editing && !recentlyDeleted && (
         <div className="nt-sync-pill" role="status">Offline</div>
       )}
-      </ErrorBoundary>
-    </div>
+    </AppShell>
+    </ErrorBoundary>
+    </>
   )
 }

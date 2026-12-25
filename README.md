@@ -33,7 +33,7 @@ files when the app is applied or installed.
   for closed notes, content-addressed attachments and their cleanup, derived
   index cache, legacy Markdown migration, preview sanitizing, search, math
   parsing, the folder model, and column packing.
-- `src/ui/` — wall, cards, folder tree, move picker, editor panel, colors, confirmation modal, icons, and
+- `src/ui/` — wall, cards, folder tree, move picker, editor panel, colors, undo toast, icons, and
   the app's single stylesheet.
 - `src/editor/` — CodeMirror extensions, live-preview decorations, widgets, the
   suggestion menu, links, and the React wrapper.

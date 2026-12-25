@@ -2,6 +2,7 @@
 // their own section on top. The card being edited is swapped for the editor in
 // the same tile, so editing happens in place and in the same column.
 import { memo } from 'react'
+import { ContentContainer, Section } from '@mobius/ui'
 import Card from './Card.jsx'
 import EditorPanel from './EditorPanel.jsx'
 import Masonry from './Masonry.jsx'
@@ -31,10 +32,10 @@ function Grid({ notes, hold, editor, folders, ...cardActions }) {
   }
 
   return (
-    <div className="nt-grid-wrap">
-      {pinned.length > 0 && <section className="nt-section"><h2 className="nt-section-head">Pinned</h2>{wall(pinned)}</section>}
-      {others.length > 0 && <section className="nt-section">{pinned.length > 0 && <h2 className="nt-section-head">Others</h2>}{wall(others)}</section>}
-    </div>
+    <ContentContainer className="nt-grid-wrap">
+      {pinned.length > 0 && <Section title="Pinned">{wall(pinned)}</Section>}
+      {others.length > 0 && <Section title={pinned.length > 0 ? 'Others' : undefined}>{wall(others)}</Section>}
+    </ContentContainer>
   )
 }
 

@@ -1,7 +1,7 @@
 // Locks the mechanical P1 + medium CSS fixes so a future edit can't silently
 // regress them: --accent-fg on accent/danger fills (no hardcoded white), the 44px
-// touch floor on the small icon/alert/modal buttons, the 16px focusable-field font
-// (iOS zoom), the editor overlay safe-area inset, and the grid Offline pill.
+// touch floor on the app's own small buttons, the 16px focusable-field font (iOS zoom), the parts that
+// come from the shared kit, the editor overlay safe-area inset, and the grid Offline pill.
 
 import { test } from 'node:test'
 import assert from 'node:assert'
@@ -23,27 +23,25 @@ const FOLDER_PICKER = readFileSync(resolve(HERE, '..', 'src', 'ui', 'FolderPicke
 const FOLDER_VIEW = readFileSync(resolve(HERE, '..', 'src', 'ui', 'FolderView.jsx'), 'utf8')
 const GRID = readFileSync(resolve(HERE, '..', 'src', 'ui', 'Grid.jsx'), 'utf8')
 const COLOR_PICKER = readFileSync(resolve(HERE, '..', 'src', 'ui', 'ColorPicker.jsx'), 'utf8')
-const CONFIRM_MODAL = readFileSync(resolve(HERE, '..', 'src', 'ui', 'ConfirmModal.jsx'), 'utf8')
+const UNDO_TOAST = readFileSync(resolve(HERE, '..', 'src', 'ui', 'UndoToast.jsx'), 'utf8')
+const MANIFEST = JSON.parse(readFileSync(resolve(HERE, '..', 'mobius.json'), 'utf8'))
 
 // Match the declarations WITHIN one rule block (up to the next `}`), so an assertion
-// about `.nt-new-note-btn` can't be satisfied by an unrelated rule elsewhere.
+// about `.nt-icon-btn` can't be satisfied by an unrelated rule elsewhere.
 const inBlock = (selector) => new RegExp(`\\${selector}\\s*\\{[^}]*`)
 
-test('filled buttons pair a theme fill with its own foreground and no hardcoded white', () => {
-  assert.match(CSS, new RegExp(inBlock('.nt-new-note-btn').source + 'background:\\s*var\\(--strong-fill[^;]*;\\s*color:\\s*var\\(--strong-fg'), '.nt-new-note-btn uses the strong pair')
-  assert.match(CSS, new RegExp(inBlock('.nt-modal-confirm').source + 'background:\\s*var\\(--btn-fill[^;]*;\\s*color:\\s*var\\(--text\\)'), '.nt-modal-confirm pairs the button fill with --text')
+test('the frame, header, buttons, dialogs and states come from the shared kit', () => {
+  assert.ok(MANIFEST.runtime.imports.includes('@mobius/ui'), 'the manifest asks for the kit')
+  assert.match(TOP_BAR, /from '@mobius\/ui'/)
+  assert.match(APP, /<AppShell[\s\S]*<ConfirmDialog[\s\S]*tone="danger"/, 'the app draws no frame or dialog of its own')
+  assert.doesNotMatch(CSS, /\.nt-(modal|toast|spinner|new-note-btn|empty-action|save-err-btn)|\.ma-/, 'no private copy of a kit part remains')
   assert.doesNotMatch(CSS, /color:\s*#f/i, 'no `color: #fff/#ffffff` hardcoded fill foreground remains')
 })
 
-test('small icon/alert/modal buttons meet the 44px touch floor', () => {
+test('the app\'s own small buttons meet the 44px touch floor', () => {
   assert.match(CSS, new RegExp(inBlock('.nt-icon-btn').source + 'width:\\s*44px'), '.nt-icon-btn is a 44px hit target')
-  // Text buttons are 36px to the eye; on touch screens a ::after reaches 5px past each edge.
-  for (const selector of ['.nt-modal-btn', '.nt-save-err-btn', '.nt-empty-action']) {
-    assert.match(CSS, new RegExp(inBlock(selector).source + 'min-height:\\s*var\\(--card-action-height, 36px\\)'), `${selector} is a 36px button`)
-    assert.match(CSS, new RegExp(inBlock(selector).source + 'position:\\s*relative'), `${selector} anchors its touch area`)
-  }
-  assert.match(CSS, /@media \(any-pointer: coarse\) \{\s*\.nt-empty-action::after, \.nt-modal-btn::after, \.nt-save-err-btn::after \{ content: ''; position: absolute; inset: -5px 0; \}/, 'touch screens reach 44px around the 36px text buttons')
-  assert.match(CSS, new RegExp(inBlock('.nt-new-note-btn').source + 'height:\\s*44px'), '.nt-new-note-btn is 44px')
+  assert.match(CSS, new RegExp(inBlock('.nt-search .m-search__input').source + 'height:\\s*44px'), 'the 36px search pill takes a 44px touch')
+  assert.match(CSS, /\.nt-views \.m-seg__item::after \{[^}]*inset: -8px 0/, 'the 28px view buttons reach 44px on touch')
   assert.match(CSS, new RegExp(inBlock('.nt-cm-checkbox-hit').source + 'height:\\s*44px'), 'editor checkbox hit target is 44px')
   assert.match(CSS, new RegExp(inBlock('.nt-cm-file-chip').source + 'min-height:\\s*44px'), 'editor file chip is >= 44px')
   assert.match(WIDGETS, /className = 'nt-cm-checkbox-hit'/, 'checkbox widget uses the 44px hit-target class')
@@ -52,7 +50,7 @@ test('small icon/alert/modal buttons meet the 44px touch floor', () => {
 })
 
 test('focusable text fields are 16px (no iOS zoom-on-focus)', () => {
-  assert.match(CSS, new RegExp(inBlock('.nt-search').source + 'font-size:\\s*16px'), '.nt-search is 16px')
+  assert.match(TOP_BAR, /<SearchField/, 'the kit field is 16px on touch')
   assert.match(EXT, /'\.cm-scroller':\s*\{[^}]*fontSize:\s*'16px'/, 'CodeMirror .cm-scroller is 16px')
 })
 
@@ -119,18 +117,19 @@ test('card visual previews do not leak headings or controls into the accessibili
 })
 
 test('new-note actions stay visible without a footer-obscuring floating overlay', () => {
-  assert.match(TOP_BAR, /className="nt-new-note-btn"[\s\S]*aria-label="New note"/, 'sticky header exposes New note')
-  assert.match(APP, /className="nt-empty-action"[\s\S]*New note/, 'empty state exposes a direct New note action')
+  assert.match(TOP_BAR, /<IconButton[\s\S]*className="nt-new-note"[\s\S]*label="New note"/, 'sticky header exposes New note')
+  assert.match(APP, /<Button onClick=\{\(\) => onCreate\(\)\}>New note<\/Button>/, 'empty state exposes a direct New note action')
   assert.doesNotMatch(APP, /nt-fab/, 'the overlapping floating action button is removed')
   assert.doesNotMatch(CSS, /\.nt-fab\b/, 'floating action button CSS is removed')
 })
 
 test('search and deletion recovery expose direct reversible actions', () => {
-  assert.match(TOP_BAR, /aria-label="Clear search"[\s\S]*>Clear<\/button>/, 'search field exposes a one-tap clear control')
-  assert.match(APP, /filtered && \([\s\S]*Clear search/, 'no-results state exposes the same recovery action')
+  assert.match(TOP_BAR, /<SearchField/, 'the kit field carries a one-tap clear control')
+  assert.match(APP, /filtered\s*\? <Button[^>]*onClick=\{onClear\}>Clear search/, 'no-results state exposes the same recovery action')
   assert.match(APP, /const undoDelete = useCallback[\s\S]*collection\.update\(meta\.id[\s\S]*item_restored/, 'Undo restores the exact removed note through the collection writer')
   assert.match(APP, /You can undo for a few seconds/, 'delete confirmation names the reversible recovery window')
-  assert.match(CSS, /\.ma-toast\s*\{[\s\S]*\.nt-undo-toast/, 'delete recovery uses the canonical in-app toast shape')
+  assert.match(UNDO_TOAST, /useToast\(\)[\s\S]*'Try again' : 'Undo'/, 'delete recovery uses the kit toast and can be retried')
+  assert.match(CSS, /\.nt-root:has\(\.nt-page-tools\) ~ \.m-toasts/, 'the toast never covers the writing tools of a phone page')
 })
 
 test('every note action stays directly visible, without a More menu', () => {
@@ -151,8 +150,7 @@ test('the faded-out card line never takes clicks meant for the tools', () => {
 
 test('the loading state is a shaped skeleton, not a bare text screen', () => {
   assert.match(APP, /function LoadingGrid\(\)/, 'LoadingGrid component exists')
-  assert.match(CSS, /\.nt-skeleton-grid\s*\{/, 'skeleton grid CSS exists')
-  assert.match(CSS, /\.nt-skeleton-card\s*\{/, 'skeleton card CSS exists')
+  assert.match(APP, /<Card key=\{i\} className="nt-skeleton-card">\s*<Skeleton/, 'cards of kit skeleton lines')
 })
 
 test('card titles stay text-only and task previews avoid duplicate bullets', () => {
@@ -169,13 +167,11 @@ test('static layout has moved out of inline style props', () => {
   assert.match(COLOR_PICKER, /style=\{\{\s*top:\s*pos\.top,\s*left:\s*pos\.left\s*\}\}/, 'measured popover coordinates remain the one intentional inline style')
 })
 
-test('popover and dialog advertise implemented ARIA semantics only', () => {
+test('the color popover advertises implemented ARIA semantics only', () => {
   assert.doesNotMatch(COLOR_PICKER, /role="listbox"|role="option"|aria-selected/, 'color picker avoids listbox semantics without roving keyboard behavior')
   assert.match(COLOR_PICKER, /role="radiogroup"/, 'color picker is a labelled radio group')
   assert.match(COLOR_PICKER, /role="radio"[\s\S]*aria-checked=\{normalizedCurrent === c\.name\}/, 'current color is exposed as checked')
   assert.match(COLOR_PICKER, /e\.key === 'ArrowRight'[\s\S]*buttons\[nextIndex\]\.focus\(\)/, 'color picker implements roving arrow-key focus')
-  assert.match(CONFIRM_MODAL, /role="dialog"[\s\S]*aria-modal="true"[\s\S]*aria-describedby/, 'dialog semantics live on the modal panel')
-  assert.match(CSS, new RegExp(inBlock('.nt-modal-scrim').source + 'overscroll-behavior:\\s*contain'), 'modal scrim contains overscroll')
 })
 
 test('visible text inputs carry stable names and autocomplete policy', () => {
@@ -204,7 +200,7 @@ test('math scanning is cached per document revision and theme ownership stays to
 })
 
 test('reduced motion preserves static state feedback instead of globally killing motion', () => {
-  assert.match(CSS, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.nt-spinner[\s\S]*animation:\s*none/, 'spinner has a deliberate static reduced-motion state')
+  assert.match(CSS, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.nt-page-cover \{ animation: none; \}/, 'a page and a sheet appear without sliding')
   assert.doesNotMatch(CSS, /prefers-reduced-motion: reduce\)[\s\S]*\*, \*::before, \*::after/, 'reduced motion is not a global 0.01ms kill')
 })
 
@@ -212,6 +208,6 @@ test('folder controls are named and keyboard reachable', () => {
   assert.match(FOLDER_PICKER, /role="combobox"[\s\S]*aria-activedescendant/, 'the move picker announces the highlighted folder while typing')
   assert.match(FOLDER_PICKER, /e\.key === 'ArrowDown'/, 'arrow keys walk the folders')
   assert.match(FOLDER_VIEW, /aria-expanded=\{open\}/, 'folders announce whether they are open')
-  assert.match(TOP_BAR, /aria-label=\{v\.label\}/, 'the view switch keeps its names when a phone hides the text')
+  assert.match(TOP_BAR, /<span>Notes<\/span>[\s\S]*<span>Folders<\/span>/, 'the view switch keeps its names when a phone hides the text')
   assert.match(CSS, new RegExp(inBlock('.nt-folder-query').source + '16px'), 'the picker field is 16px (no iOS zoom-on-focus)')
 })

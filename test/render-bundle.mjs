@@ -33,6 +33,13 @@ const REACT = /^react(\/jsx-runtime)?$/
 // The toolbar's writing commands need a live CodeMirror; without one they do nothing.
 const WRITING_TOOLS = /\/editor\/suggest\.js$/
 const WRITING_TOOLS_STUB = 'export const insertFormula = () => {}, openInsertMenu = () => {}, undo = () => {}'
+// The shared kit comes from the platform at runtime. These tests read the app's own
+// tree, so each kit part is a name that is recorded and never run.
+const KIT = /^@mobius\/ui$/
+const KIT_STUB = ['AppHeader', 'AppShell', 'Banner', 'Button', 'Card', 'ConfirmDialog', 'ContentContainer', 'EmptyState',
+  'ErrorState', 'Grid', 'IconButton', 'SearchField', 'Section', 'SegmentedControl', 'Skeleton', 'Spinner']
+  .map((name) => `export const ${name} = () => null;`).join('\n')
+  + '\nexport const useToast = () => ({ show: () => 0, dismiss() {} });'
 const STUB_PREFIX = '\0mobius-test-stub:'
 
 async function loadRolldown() {
@@ -49,6 +56,7 @@ function isBare(source) {
 // to import it (some tests must install window.mobius globals first).
 export async function bundleForRender({ entry, outfile, stubs = [], stubBareImports = null }) {
   if (stubBareImports) stubs = [...stubs, { match: WRITING_TOOLS, code: WRITING_TOOLS_STUB }]
+  stubs = [...stubs, { match: KIT, code: KIT_STUB }]
   const shimPlugin = {
     name: 'mobius-render-shim',
     resolveId(source, importer) {

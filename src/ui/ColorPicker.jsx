@@ -46,7 +46,12 @@ export default function ColorPicker({ anchorRef, current, onPick, onDismiss, pla
     place()
     window.addEventListener('scroll', place, true)
     window.addEventListener('resize', place)
+    // Leaving the text hides its Markdown marks, which can shorten the card under the picker.
+    const card = anchorRef?.current?.closest?.('.nt-tile')
+    const watch = card && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null
+    watch?.observe(card)
     return () => {
+      watch?.disconnect()
       window.removeEventListener('scroll', place, true)
       window.removeEventListener('resize', place)
     }

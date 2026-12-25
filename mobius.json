@@ -39,13 +39,13 @@
     "src/lib/visible.js",
     "src/ui/Card.jsx",
     "src/ui/ColorPicker.jsx",
-    "src/ui/ConfirmModal.jsx",
     "src/ui/EditorPanel.jsx",
     "src/ui/FolderPicker.jsx",
     "src/ui/FolderView.jsx",
     "src/ui/Grid.jsx",
     "src/ui/Masonry.jsx",
     "src/ui/TopBar.jsx",
+    "src/ui/UndoToast.jsx",
     "src/ui/colors.js",
     "src/ui/css.js",
     "src/ui/icons.jsx",
@@ -72,7 +72,8 @@
       "katex",
       "marked",
       "dompurify",
-      "@openai/apps-sdk-ui/components/Icon"
+      "@openai/apps-sdk-ui/components/Icon",
+      "@mobius/ui"
     ],
     "esm_deps": []
   },

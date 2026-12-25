@@ -71,7 +71,7 @@ function props(onSave, onBack) {
 }
 
 function clickBack() {
-  const btn = shim.find((n) => n.props && n.props['aria-label'] === 'Back')
+  const btn = shim.find((n) => n.props && n.props['aria-label'] === 'Back to Notes')
   assert.ok(btn && typeof btn.props.onClick === 'function', 'Back button with onClick is rendered')
   return btn.props.onClick()
 }

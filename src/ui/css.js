@@ -1,6 +1,8 @@
-// Module-level CSS for the Notes app. Injected once as <style>{CSS}</style>
-// at the nt-root level. Uses shell theme tokens (var(--bg), var(--text), …)
-// so the app follows light/dark switches without a page reload.
+// Module-level CSS for the Notes app. Injected once as <style>{CSS}</style>.
+// The frame, header, buttons, dialogs, states and toasts come from @mobius/ui; this
+// file holds what only Notes has: the wall, the cards, the folder tree, the pickers
+// and the page you write on. Colours are the theme's variables and shapes the shared
+// --m- tokens, so the app follows a theme switch without a reload.
 //
 // Class prefix: nt-  (Notes)
 // Per-note color tones are CSS classes (nt-card--<tone> etc.) generated below
@@ -25,7 +27,6 @@ const TONE_CSS = NOTE_COLORS.filter((c) => c.name).map((c) => `
 export const CSS = `
 *, *::before, *::after { box-sizing: border-box; }
 
-/* mobius-ui:Root v1 — keep in sync; library candidate. Diverge below the marker only. */
 .nt-root {
   --nt-measure: 704px;
   --nt-safe-top: var(--mobius-safe-top, env(safe-area-inset-top, 0px));
@@ -35,27 +36,20 @@ export const CSS = `
   --nt-quiet: color-mix(in srgb, var(--text) 62%, var(--muted));
   --nt-code: color-mix(in srgb, var(--text) 8%, transparent);
   --nt-hover: color-mix(in srgb, var(--text) 9%, transparent);
-  --nt-rail: 1240px;
   --nt-danger-ink: color-mix(in srgb, var(--danger) 68%, var(--text));
-  position: relative;
-  display: flex; flex-direction: column;
-  height: 100%; width: 100%; max-width: 100%;
-  overflow: hidden;
-  background: var(--bg); color: var(--text); font-family: var(--font);
-  -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
-.nt-home {
-  display: flex; flex-direction: column;
-  flex: 1; min-width: 0; min-height: 0;
-}
+/* The wall earns a fifth column on a wide screen; the header keeps its edges. */
+.nt-root.m-app[data-width] { --m-container-max: 1240px; }
+/* The wall, the folder tree and an open page each scroll on their own. */
+.nt-body { display: flex; flex-direction: column; overflow: hidden; }
+.nt-body > .nt-home { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
 .nt-scroll {
   flex: 1; min-height: 0;
   overflow-y: auto; overflow-x: hidden;
   overscroll-behavior: contain;
   word-break: break-word; overflow-wrap: anywhere;
 }
-/* /mobius-ui:Root */
 
 /* mobius-ui:Scrollskin v2 — keep in sync; library candidate. */
 .nt-scroll,
@@ -70,223 +64,45 @@ export const CSS = `
 }
 /* /mobius-ui:Scrollskin */
 
-/* mobius-ui:Focus v1 — shared keyboard focus ring (WCAG 2.4.7); never bare outline:none */
-:where(button,a,input,textarea,select,summary,[role="button"],[tabindex]:not([tabindex="-1"])):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+/* The pickers are drawn outside the app's frame, so they bring the ring along. */
+:where([data-nt-popover]) :where(button, input, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: var(--m-focus-ring, 2px solid var(--accent)); outline-offset: var(--m-focus-gap, 2px);
 }
-/* /mobius-ui:Focus */
 
-/* ── TopBar ─────────────────────────────────────────────────────────────── */
-/* mobius-ui:Header v1 — keep in sync; library candidate. Diverge below the marker only. */
-.nt-topbar {
-  /* top-pinned bar: pad past the notch/status bar on notched phones */
-  padding: max(12px, var(--nt-safe-top)) max(18px, var(--nt-safe-right)) 0 max(18px, var(--nt-safe-left));
-  background: var(--bg); z-index: 5;
-  flex: 0 0 auto;
-}
-.nt-topbar-inner {
-  width: 100%; max-width: var(--nt-rail); margin: 0 auto;
-  padding-bottom: 12px;
-  display: flex; align-items: center; gap: 12px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
-}
-/* Brand mark — the app's real icon, rounded and sized to the search row */
-.nt-brand-icon {
-  width: 32px; height: 32px; flex-shrink: 0;
-  border-radius: 8px; object-fit: cover; display: block;
-}
-/* Accent-dot fallback when the install has no custom icon (route 404s) */
-.nt-brand-fallback {
-  width: 32px; height: 32px; flex-shrink: 0;
-  display: inline-flex;
-  align-items: center; justify-content: center;
-  font-size: 32px; font-weight: 700; line-height: 1;
-  color: var(--accent); user-select: none;
-}
-.nt-app-title {
-  margin: 0; min-width: 0;
-  color: var(--text);
-  font-size: 20px; line-height: 1; font-weight: 700; letter-spacing: 0;
-}
-/* Search field — quiet inset, centered in the free header space */
-.nt-search-wrap {
-  flex: 1 1 0; min-width: 0; max-width: 460px; min-height: 44px; margin: 0 auto;
-  display: flex; align-items: center; gap: 9px;
-  padding: 0 12px; border-radius: 11px;
-  border: 1px solid transparent;
-  background: var(--surface-2, var(--surface)); color: var(--muted);
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-.nt-search {
-  flex: 1; min-width: 0;
-  min-height: 44px;
-  padding: 0; border: 0; border-radius: 0;
-  background: transparent; color: var(--text);
-  /* 16px stops iOS Safari zoom-on-focus (don't drop below on a focusable field) */
-  font-size: 16px; font-family: var(--font); line-height: 1;
-}
-.nt-search:focus, .nt-search:focus-visible { outline: none; }
-.nt-search-wrap:focus-within {
-  border-color: var(--focus-edge, color-mix(in srgb, var(--text) 40%, var(--border)));
-  background: var(--surface);
-}
-.nt-search::placeholder { color: color-mix(in srgb, var(--text) 14%, var(--muted)); }
-.nt-search-clear {
-  min-width: 44px; min-height: 44px; margin: 0 -8px 0 0; padding: 0 8px;
-  border: 0; border-radius: 8px; background: transparent;
-  color: var(--text); font: 650 12.5px/1 var(--font); cursor: pointer;
-  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
-  transition: background 0.12s ease;
-}
-@media (hover: hover) {
-  .nt-search-clear:hover { background: var(--nt-hover); }
-}
-/* Notes | Folders switch */
-.nt-views {
-  position: relative; display: grid; grid-template-columns: 1fr 1fr; flex: 0 0 auto; padding: 3px;
-  border-radius: 11px; background: var(--surface-2, var(--surface));
-}
-/* One highlight that slides between the two, instead of two that blink. */
-.nt-views::before {
-  content: ''; position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px);
-  border-radius: 8px; background: var(--bg);
-  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-.nt-views:has(> :last-child.is-active)::before { transform: translateX(100%); }
-.nt-view-btn {
-  position: relative; min-height: 38px; padding: 0 12px;
-  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-  border: 0; border-radius: 8px; background: transparent; color: var(--nt-quiet);
-  font: 550 13.5px/1 var(--font); cursor: pointer;
-  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
-  transition: color 0.14s ease;
-}
-.nt-view-btn.is-active { color: var(--text); }
-@media (hover: hover) { .nt-view-btn:hover { color: var(--text); } }
-.nt-new-note-btn {
-  width: 44px; height: 44px; flex: 0 0 auto;
-  border-radius: 11px;
-  border: none; background: var(--strong-fill, var(--text)); color: var(--strong-fg, var(--bg));
-  display: inline-flex; align-items: center; justify-content: center;
-  cursor: pointer; font-family: var(--font);
-  -webkit-tap-highlight-color: transparent;
-  touch-action: manipulation; user-select: none;
-  transition: opacity 0.14s ease, transform 0.12s ease;
-}
-@media (hover: hover) { .nt-new-note-btn:hover { opacity: 0.86; } }
-.nt-new-note-btn:active { transform: scale(0.94); }
+/* ── Header: one row at every width ─────────────────────────────────────── */
+.nt-topbar { flex: 0 0 auto; flex-wrap: nowrap; }
+.nt-topbar .m-app-header__lead { flex: 0 0 auto; min-width: 0; }
+.nt-topbar .m-app-header__icon img { display: block; border-radius: var(--m-radius-control, 8px); object-fit: cover; }
+.nt-topbar .m-app-header__actions { flex: 1 1 0; min-width: 0; }
+.nt-search { flex: 1 1 0; max-width: 460px; min-height: var(--m-control-md, 36px); margin: 0 auto; }
+/* The field is 36px to the eye and 44px to a finger. */
+.nt-search .m-search__input { height: 44px; min-height: 44px; margin: -5px 0; }
+.nt-search .m-search__clear { width: 32px; height: 32px; margin-right: 1px; }
+.nt-views { flex: 0 0 auto; overflow: visible; }
+.nt-views .m-seg__item { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 28px; }
+@media (any-pointer: coarse) { .nt-views .m-seg__item::after { content: ''; position: absolute; inset: -8px 0; } }
 @media (max-width: 720px) {
-  /* One row: the icon already says which app this is. While you search, the field
-     takes the space of the view switch. */
-  .nt-topbar { padding-top: max(8px, var(--nt-safe-top)); padding-left: max(12px, var(--nt-safe-left)); padding-right: max(12px, var(--nt-safe-right)); }
-  .nt-topbar-inner { gap: 8px; padding-bottom: 8px; }
-  .nt-app-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .nt-search-wrap { max-width: none; }
-  .nt-views { width: 94px; overflow: hidden; transition: width 0.18s ease, margin 0.18s ease, opacity 0.12s ease; }
-  .nt-view-btn { padding: 0; }
-  .nt-view-btn span { display: none; }
-  .nt-search-wrap:focus-within + .nt-views { width: 0; padding-left: 0; padding-right: 0; margin-left: -8px; opacity: 0; pointer-events: none; }
+  /* The icon already says which app this is. While you search, the field takes the
+     space of the view switch. */
+  .nt-topbar .m-app-header__titles, .nt-views .m-seg__item span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .nt-search { max-width: none; }
+  .nt-views { width: 82px; transition: width 0.18s ease, margin 0.18s ease, opacity 0.12s ease; }
+  .nt-views .m-seg__item { flex: 1 1 0; padding: 0; }
+  .nt-search:focus-within + .nt-views { width: 0; overflow: hidden; padding-inline: 0; border-width: 0; margin-left: calc(-1 * var(--m-space-2, 8px)); opacity: 0; pointer-events: none; }
 }
-/* /mobius-ui:Header */
 
 /* ── Loading / Empty ────────────────────────────────────────────────────── */
-.nt-spinner {
-  width: 22px; height: 22px; border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--accent) 22%, transparent);
-  border-top-color: var(--accent);
-  animation: nt-spin 0.7s linear infinite;
-}
-@keyframes nt-spin { to { transform: rotate(360deg); } }
-.nt-loading-grid {
-  box-sizing: border-box;
-  padding: 18px max(18px, var(--nt-safe-right)) max(72px, calc(52px + var(--nt-safe-bottom))) max(18px, var(--nt-safe-left));
-  max-width: calc(var(--nt-rail) + 36px); margin: 0 auto;
-}
-.nt-loading-label {
-  display: inline-flex; align-items: center; gap: 9px;
-  margin: 4px 4px 12px;
-  color: var(--muted); font-size: 13px; font-weight: 600;
-}
-.nt-skeleton-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 228px), 1fr));
-  gap: 12px; align-items: start;
-}
-.nt-skeleton-card {
-  min-height: 128px; border-radius: 16px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 5%, transparent),
-              0 4px 8px color-mix(in srgb, var(--text) 6%, transparent);
-  padding: 16px;
-}
-.nt-skeleton-line {
-  display: block; height: 10px; border-radius: 999px;
-  background: color-mix(in srgb, var(--muted) 18%, transparent);
-  margin-bottom: 10px;
-}
-.nt-skeleton-line.is-title {
-  width: 72%; height: 13px;
-  background: color-mix(in srgb, var(--text) 18%, transparent);
-}
-.nt-skeleton-line.is-short { width: 44%; }
-/* mobius-ui:Empty v1 — keep in sync; library candidate. Diverge below the marker only. */
-.nt-empty {
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  min-height: 100%;
-  gap: 0; padding: clamp(40px, 12vh, 120px) 24px; text-align: center; color: var(--muted);
-}
-.nt-empty-icon {
-  width: 56px; height: 56px; border-radius: 16px;
-  display: grid; place-items: center;
-  margin-bottom: 16px;
-  background: var(--surface-2, var(--surface));
-  color: color-mix(in srgb, var(--muted) 74%, transparent);
-}
-.nt-empty-msg {
-  margin: 0 0 6px;
-  font-size: 17px; line-height: 1.2; font-weight: 650; color: var(--text);
-}
-.nt-empty-hint {
-  max-width: 270px;
-  font-size: 13.5px; line-height: 1.5; color: var(--muted);
-}
-.nt-empty-action {
-  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  width: fit-content; min-height: var(--card-action-height, 36px); padding: 0 var(--card-action-pad, 16px);
-  border-radius: var(--card-action-radius, 9px);
-  font: 600 var(--card-action-font, 14px)/1.2 var(--font); white-space: nowrap; cursor: pointer;
-  margin-top: 18px; min-width: var(--card-action-min-width, 104px);
-  border: 1px solid var(--btn-edge, color-mix(in srgb, var(--text) 12%, transparent));
-  background: var(--btn-fill, var(--surface-2)); color: var(--text);
-  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
-  transition: background 0.14s ease, transform 0.12s ease;
-}
-@media (hover: hover) { .nt-empty-action:hover { background: var(--btn-fill-hover, color-mix(in srgb, var(--text) 12%, var(--surface-2))); } }
-.nt-empty-action:active { transform: scale(0.97); }
-.nt-empty-action--secondary {
-  border-color: var(--border); background: transparent;
-}
-@media (hover: hover) { .nt-empty-action--secondary:hover { background: var(--nt-hover, var(--hover-wash, color-mix(in srgb, var(--text) 6%, transparent))); } }
-/* /mobius-ui:Empty */
+.nt-loading-label { display: flex; align-items: center; gap: var(--m-space-2, 8px); margin: 0 0 var(--m-space-3, 12px); color: var(--muted); font-size: var(--m-text-row, 13px); }
+.nt-skeleton-card { min-height: 128px; }
+/* Two columns on a phone, like the wall that follows. */
+@media (min-width: 340px) and (max-width: 520px) { .nt-grid-wrap .m-grid { grid-template-columns: 1fr 1fr; } }
+.nt-empty { min-height: 100%; }
 
 /* ── Wall ───────────────────────────────────────────────────────────────── */
-.nt-grid-wrap {
-  padding: 18px max(18px, var(--nt-safe-right)) max(72px, calc(52px + var(--nt-safe-bottom))) max(18px, var(--nt-safe-left));
-  max-width: calc(var(--nt-rail) + 36px); margin: 0 auto;
-}
-@media (max-width: 560px) {
-  .nt-grid-wrap { padding-left: max(12px, var(--nt-safe-left)); padding-right: max(12px, var(--nt-safe-right)); }
-}
-.nt-section { margin-bottom: 26px; }
-/* mobius-ui:SectionHead v1 — keep in sync; library candidate. */
-.nt-section-head {
-  font-size: 13px; line-height: 1; font-weight: 650; letter-spacing: 0;
-  color: var(--nt-quiet);
-  margin: 4px 4px 12px; user-select: none;
-}
-/* /mobius-ui:SectionHead */
+/* Room below the last card for the offline pill and a toast. */
+.nt-grid-wrap { padding-bottom: max(72px, calc(52px + var(--nt-safe-bottom))); }
 /* Tiles are measured and placed by Masonry.jsx. They glide only once the reader
    has acted (.is-live), and never on their own first paint (.is-settled). */
 .nt-masonry { position: relative; }
@@ -300,15 +116,15 @@ export const CSS = `
 .nt-card {
   --nt-card-bg: var(--surface);
   position: relative;
-  border-radius: 14px;
-  background: var(--nt-card-bg); border: 1px solid var(--border);
+  border-radius: var(--m-radius-card, 12px);
+  background: var(--nt-card-bg); border: 1px solid var(--border-light);
   transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 @media (hover: hover) {
   .nt-card:not(.is-editing):hover { border-color: color-mix(in srgb, var(--text) 34%, var(--nt-card-bg)); }
 }
 .nt-card-body {
-  cursor: text; padding: 14px 14px 4px; border-radius: 13px 13px 0 0;
+  cursor: text; padding: 14px 14px 4px; border-radius: calc(var(--m-radius-card, 12px) - 1px) calc(var(--m-radius-card, 12px) - 1px) 0 0;
   display: flex; flex-direction: column; gap: 10px;
   -webkit-tap-highlight-color: transparent; touch-action: manipulation;
 }
@@ -319,7 +135,7 @@ export const CSS = `
 /* Title and text share their size and line height with the in-card editor, so
    nothing shifts when a card turns editable. */
 .nt-card-title, .nt-card .nt-title-input {
-  font-size: 15px; line-height: 1.35; font-weight: 650; color: var(--text);
+  font-size: 15px; line-height: 1.35; font-weight: 600; color: var(--text);
   overflow-wrap: anywhere;
 }
 .nt-card-preview, .nt-card .nt-cm-host .cm-scroller {
@@ -335,7 +151,7 @@ export const CSS = `
 }
 .nt-card-thumbs {
   display: grid; gap: 4px;
-  margin: -14px -14px 0; border-radius: 13px 13px 0 0; overflow: hidden;
+  margin: -14px -14px 0; border-radius: calc(var(--m-radius-card, 12px) - 1px) calc(var(--m-radius-card, 12px) - 1px) 0 0; overflow: hidden;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .nt-card-thumbs--1 { grid-template-columns: minmax(0, 1fr); }
@@ -362,7 +178,7 @@ export const CSS = `
 .nt-card-bar > * { grid-area: 1 / 1; min-width: 0; min-height: 32px; transition: opacity 0.12s ease; }
 .nt-card-meta {
   display: flex; align-items: center; gap: 8px; padding: 0 8px;
-  color: var(--nt-quiet); font: 450 12px/1 var(--font);
+  color: var(--nt-quiet); font: 400 12px/1 var(--font);
   /* A faded-out line still paints above the tools and would take their clicks. */
   pointer-events: none;
 }
@@ -393,7 +209,7 @@ export const CSS = `
 /* Sticks to the bottom of the screen while a long card is being written in. */
 .nt-card-dock {
   position: sticky; bottom: 0; z-index: 1;
-  padding: 2px 6px 6px; border-radius: 0 0 13px 13px;
+  padding: 2px 6px 6px; border-radius: 0 0 calc(var(--m-radius-card, 12px) - 1px) calc(var(--m-radius-card, 12px) - 1px);
   background: var(--nt-card-bg);
 }
 .nt-card-dock-foot { display: flex; align-items: center; gap: 4px; min-height: 36px; }
@@ -405,14 +221,14 @@ export const CSS = `
 @media (pointer: coarse) { .nt-touch-only { display: flex; } }
 .nt-card-dock-note {
   flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 5px;
-  color: var(--nt-quiet); font: 450 12px/1.3 var(--font);
+  color: var(--nt-quiet); font: 400 12px/1.3 var(--font);
 }
 .nt-card-dock-note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nt-card-dock-foot .nt-status { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0; text-align: right; }
 .nt-done-btn {
   min-height: 44px; padding: 0 12px; flex: 0 0 auto;
-  border: 0; border-radius: 8px; background: transparent; color: var(--text);
-  font: 650 13.5px/1 var(--font); cursor: pointer;
+  border: 0; border-radius: var(--m-radius-control, 8px); background: transparent; color: var(--text);
+  font: 600 13.5px/1 var(--font); cursor: pointer;
   -webkit-tap-highlight-color: transparent; touch-action: manipulation;
 }
 .nt-done-btn:disabled { color: var(--nt-quiet); cursor: default; }
@@ -427,7 +243,7 @@ export const CSS = `
 .note-preview h1 { font-size: var(--nt-h1, 1em); }
 .note-preview h2 { font-size: var(--nt-h2, 1em); }
 .note-preview code { font-family: var(--mono); font-size: 12px; background: var(--nt-code); border-radius: 4px; padding: 1px 4px; }
-.note-preview pre { margin: 0 0 6px; padding: 8px 10px; border-radius: 8px; background: var(--nt-code); overflow: hidden; }
+.note-preview pre { margin: 0 0 6px; padding: 8px 10px; border-radius: var(--m-radius-control, 8px); background: var(--nt-code); overflow: hidden; }
 .note-preview pre code { padding: 0; background: none; font-size: 12.5px; }
 .note-preview hr { height: 1px; margin: 10px 0; border: 0; background: color-mix(in srgb, var(--text) 18%, transparent); }
 .note-preview ul, .note-preview ol { margin: 0 0 6px; padding-left: 18px; }
@@ -467,7 +283,7 @@ export const CSS = `
 .nt-icon-btn {
   width: 44px; height: 44px;
   display: inline-flex; align-items: center; justify-content: center;
-  border: none; border-radius: 8px;
+  border: none; border-radius: var(--m-radius-control, 8px);
   background: transparent; color: color-mix(in srgb, var(--text) 78%, var(--muted));
   cursor: pointer; font-size: 14px;
   opacity: 1; font-family: var(--font);
@@ -503,12 +319,11 @@ export const CSS = `
 
 /* ── ColorPicker ────────────────────────────────────────────────────────── */
 .nt-color-picker {
-  position: fixed; z-index: 60;
+  position: fixed; z-index: calc(var(--m-z-toast, 1100) + 1);
   display: grid; grid-template-columns: repeat(4, 44px); gap: 4px;
   max-width: calc(100vw - 24px); padding: 8px;
-  background: var(--surface-2, var(--surface));
-  border: 1px solid var(--border); border-radius: 14px;
-  box-shadow: 0 8px 24px color-mix(in srgb, #000 36%, transparent);
+  background: var(--m-menu-fill, var(--surface)); border: 1px solid var(--m-menu-line, var(--border-light));
+  border-radius: var(--m-radius-menu, 12px); box-shadow: var(--m-menu-shadow, 0 14px 38px rgba(0, 0, 0, .38));
 }
 /* A 44px target drawn as a 32px dot. */
 .nt-swatch {
@@ -529,11 +344,11 @@ export const CSS = `
 
 /* ── FolderPicker ───────────────────────────────────────────────────────── */
 .nt-folder-picker {
-  position: fixed; z-index: 60;
+  position: fixed; z-index: calc(var(--m-z-toast, 1100) + 1);
   display: flex; flex-direction: column;
-  background: var(--surface-2, var(--surface)); color: var(--text);
-  border: 1px solid var(--border); border-radius: 14px; overflow: hidden;
-  box-shadow: 0 8px 24px color-mix(in srgb, #000 36%, transparent);
+  background: var(--m-menu-fill, var(--surface)); color: var(--text);
+  border: 1px solid var(--m-menu-line, var(--border-light)); border-radius: var(--m-radius-menu, 12px); overflow: hidden;
+  box-shadow: var(--m-menu-shadow, 0 14px 38px rgba(0, 0, 0, .38));
   font-family: var(--font); outline: none;
 }
 .nt-folder-query {
@@ -549,35 +364,35 @@ export const CSS = `
 .nt-folder-heading { padding: 8px 8px 5px; color: var(--nt-quiet, var(--muted)); font-size: 12px; line-height: 1.2; font-weight: 600; }
 .nt-folder-option {
   display: flex; align-items: center; gap: 9px; min-height: 36px; padding: 0 8px;
-  border-radius: 8px; font-size: 14px; line-height: 1.3; cursor: pointer;
+  border-radius: var(--m-radius-control, 8px); font-size: 14px; line-height: 1.3; cursor: pointer;
 }
 .nt-folder-option svg { flex: 0 0 auto; }
 .nt-folder-option span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nt-folder-option.is-active { background: color-mix(in srgb, var(--text) 10%, transparent); }
 @media (pointer: coarse) { .nt-folder-option { min-height: 46px; font-size: 15px; } }
-.nt-folder-layer.is-sheet { position: fixed; inset: 0; z-index: 60; background: color-mix(in srgb, #000 46%, transparent); }
+.nt-folder-layer.is-sheet { position: fixed; inset: 0; z-index: calc(var(--m-z-toast, 1100) + 1); background: var(--m-backdrop, rgba(0, 0, 0, .4)); }
 .is-sheet .nt-folder-picker {
-  left: 0; right: 0; bottom: 0; max-height: 72vh; border-width: 1px 0 0; border-radius: 18px 18px 0 0;
+  left: 0; right: 0; bottom: 0; max-height: 72vh; border-width: 1px 0 0; border-radius: var(--m-radius-sheet, 16px) var(--m-radius-sheet, 16px) 0 0;
   padding-bottom: var(--mobius-safe-bottom, env(safe-area-inset-bottom, 0px));
   animation: nt-toast-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .nt-color-picker, .nt-folder-picker { animation: nt-fade-in 0.12s ease-out; }
 
 /* ── Folder view ────────────────────────────────────────────────────────── */
-.nt-folders { flex: 1; min-height: 0; display: flex; width: 100%; max-width: calc(var(--nt-rail) + 36px); margin: 0 auto; }
-.nt-tree { flex: 1; min-width: 0; padding: 12px max(10px, var(--nt-safe-right)) max(40px, var(--nt-safe-bottom)) max(10px, var(--nt-safe-left)); }
-.nt-root.is-wide .nt-tree { flex: 0 0 312px; border-right: 1px solid color-mix(in srgb, var(--border) 72%, transparent); }
+.nt-folders { flex: 1; min-height: 0; display: flex; width: 100%; max-width: var(--m-container-max); margin: 0 auto; }
+.nt-tree { flex: 1; min-width: 0; padding: 8px max(8px, var(--nt-safe-right)) max(40px, var(--nt-safe-bottom)) max(8px, var(--nt-safe-left)); }
+.nt-root.is-wide .nt-tree { flex: 0 0 320px; padding-inline: 16px 8px; border-right: 1px solid var(--border-light); }
 .nt-tree.is-drop { background: color-mix(in srgb, var(--text) 4%, transparent); }
 .nt-rows { list-style: none; margin: 0; padding: 0; }
-.nt-row { position: relative; display: flex; align-items: center; border-radius: 9px; --nt-depth: 0; }
+.nt-row { position: relative; display: flex; align-items: center; border-radius: var(--m-radius-row, 8px); --nt-depth: 0; }
 .nt-depth-1 { --nt-depth: 1; } .nt-depth-2 { --nt-depth: 2; } .nt-depth-3 { --nt-depth: 3; }
 .nt-depth-4 { --nt-depth: 4; } .nt-depth-5 { --nt-depth: 5; } .nt-depth-6 { --nt-depth: 6; }
 .nt-row-main {
   flex: 1; min-width: 0; min-height: 44px;
   display: flex; align-items: center; gap: 8px;
   padding: 0 10px 0 calc(8px + var(--nt-depth) * 20px);
-  border: 0; border-radius: 9px; background: transparent; color: var(--text);
-  font: 450 14.5px/1.3 var(--font); text-align: left; cursor: pointer;
+  border: 0; border-radius: var(--m-radius-row, 8px); background: transparent; color: var(--text);
+  font: 400 14.5px/1.3 var(--font); text-align: left; cursor: pointer;
   -webkit-tap-highlight-color: transparent; touch-action: manipulation;
 }
 .nt-row:not(.is-folder) .nt-row-main { padding-left: calc(30px + var(--nt-depth) * 20px); }
@@ -591,7 +406,7 @@ div.nt-row-main { cursor: default; }
 .nt-row-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nt-row:not(.is-folder) .nt-row-name { flex: 1 1 auto; }
 .is-folder .nt-row-name { font-weight: 600; }
-.nt-row-count, .nt-row-trail { color: var(--nt-quiet); font-size: 12px; font-weight: 450; }
+.nt-row-count, .nt-row-trail { color: var(--nt-quiet); font-size: 12px; font-weight: 400; }
 .nt-row-trail { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nt-row-empty { min-height: 34px; padding-left: calc(30px + var(--nt-depth) * 20px); color: var(--nt-quiet); font-size: 13px; }
 .nt-row.is-current { background: var(--sel-fill, var(--surface-2)); }
@@ -607,21 +422,21 @@ div.nt-row-main { cursor: default; }
 }
 @media (hover: hover) and (pointer: fine) { .nt-row-main { min-height: 34px; font-size: 14px; } }
 @media (hover: none) {
-  .nt-row .nt-icon-btn { width: 40px; }
+  .nt-row-tools .m-btn { width: 40px; }
   /* Room for a nested folder's name beside its finger-sized buttons. */
   .nt-root.is-wide .nt-tree { flex-basis: 360px; }
 }
 .nt-name-field {
   flex: 1; min-width: 0; height: 30px; padding: 0 7px; margin-left: -8px;
   border: 1px solid var(--focus-edge, color-mix(in srgb, var(--text) 40%, var(--border))); border-radius: 7px;
-  background: var(--bg); color: var(--text); font: 450 16px/1 var(--font);
+  background: var(--bg); color: var(--text); font: 400 16px/1 var(--font);
 }
 .nt-name-field:focus-visible { outline: none; }
 @media (hover: hover) and (pointer: fine) { .nt-name-field { font-size: 14px; } }
 .nt-new-folder {
   display: flex; align-items: center; gap: 8px; min-height: 44px; margin-top: 4px; padding: 0 10px 0 30px; width: 100%;
-  border: 0; border-radius: 9px; background: transparent; color: var(--nt-quiet);
-  font: 450 14px/1 var(--font); text-align: left; cursor: pointer;
+  border: 0; border-radius: var(--m-radius-row, 8px); background: transparent; color: var(--nt-quiet);
+  font: 400 14px/1 var(--font); text-align: left; cursor: pointer;
   -webkit-tap-highlight-color: transparent; touch-action: manipulation;
 }
 @media (hover: hover) { .nt-new-folder:hover { background: var(--nt-hover); color: var(--text); } }
@@ -632,49 +447,6 @@ div.nt-row-main { cursor: default; }
 .nt-page-cover { position: absolute; inset: 0; z-index: 20; display: flex; background: var(--bg); padding-top: var(--nt-safe-top); animation: nt-page-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
 @keyframes nt-page-in { from { opacity: 0; transform: translateX(18px); } }
 @keyframes nt-fade-in { from { opacity: 0; } }
-
-/* ── ConfirmModal ───────────────────────────────────────────────────────── */
-/* mobius-ui:Sheet v1 — keep in sync; library candidate. Diverge below the marker only. */
-.nt-modal-scrim {
-  position: fixed; inset: 0; z-index: 50;
-  display: flex; align-items: center; justify-content: center; padding: 20px;
-  overscroll-behavior: contain;
-  background: color-mix(in srgb, #000 46%, transparent);
-}
-.nt-modal {
-  width: 100%; max-width: 360px;
-  max-height: calc(100% - 40px); overflow-y: auto;
-  background: var(--surface);
-  border: 1px solid var(--border); border-radius: 16px; padding: 20px;
-  box-shadow: 0 4px 8px color-mix(in srgb, var(--text) 22%, transparent);
-}
-.nt-modal-title {
-  font-size: 16px; font-weight: 650; color: var(--text);
-  margin: 0 0 8px; user-select: none;
-}
-.nt-modal-msg {
-  font-size: 14px; color: var(--muted); line-height: 1.5; margin: 0 0 18px;
-}
-.nt-modal-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
-.nt-modal-btn {
-  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  width: fit-content; min-height: var(--card-action-height, 36px); padding: 0 var(--card-action-pad, 16px);
-  border-radius: var(--card-action-radius, 9px);
-  font: 600 var(--card-action-font, 14px)/1.2 var(--font); white-space: nowrap; cursor: pointer;
-  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
-  transition: transform 0.1s ease;
-}
-.nt-modal-btn:active { transform: scale(0.97); }
-.nt-modal-cancel {
-  border: 1px solid var(--border); background: transparent; color: var(--text);
-}
-.nt-modal-confirm {
-  border: 1px solid var(--btn-edge, color-mix(in srgb, var(--text) 12%, transparent)); background: var(--btn-fill, var(--surface-2)); color: var(--text);
-}
-.nt-modal-confirm.is-danger {
-  border-color: transparent; background: var(--danger-fill, var(--danger)); color: var(--accent-fg);
-}
-/* /mobius-ui:Sheet */
 
 /* ── Note page ──────────────────────────────────────────────────────────── */
 .nt-page { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); outline: none; }
@@ -691,6 +463,7 @@ div.nt-row-main { cursor: default; }
   min-width: 0; padding-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--nt-quiet); font-size: 13px;
 }
+.nt-page-bar .m-back { margin: 0; padding-left: 2px; }
 .nt-page-bar .nt-editor-actions { margin-left: auto; }
 .nt-editor-actions { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .nt-card .nt-editor-actions { gap: 0; }
@@ -720,7 +493,7 @@ div.nt-row-main { cursor: default; }
 .nt-page-column { max-width: calc(var(--nt-measure) + 48px); margin: 0 auto; padding: 22px 24px 0; }
 .nt-page-meta {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 10px 0 20px;
-  color: var(--nt-quiet); font: 450 12.5px/1.4 var(--font);
+  color: var(--nt-quiet); font: 400 12.5px/1.4 var(--font);
 }
 .nt-locked-tag { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font-weight: 600; }
 .nt-page .nt-cm-host .cm-editor { height: auto; }
@@ -733,7 +506,7 @@ div.nt-row-main { cursor: default; }
 }
 /* A locked note can't be given a title, so it doesn't ask for one. */
 .is-locked .nt-title-input:placeholder-shown { display: none; }
-.nt-page .nt-title-input { font-size: clamp(25px, 4vw, 32px); line-height: 1.2; font-weight: 700; }
+.nt-page .nt-title-input { font-size: var(--m-text-large-title, 28px); line-height: var(--m-leading-large-title, 34px); font-weight: var(--m-weight-semibold, 600); letter-spacing: -0.02em; }
 /* The caret marks the focused title and body, as in any text page. */
 .nt-title-input:focus, .nt-title-input:focus-visible { outline: none; }
 .nt-title-input::placeholder { color: color-mix(in srgb, var(--muted) 82%, transparent); }
@@ -792,7 +565,7 @@ div.nt-row-main { cursor: default; }
 /* A command half typed has nothing to show yet. */
 .nt-math-tip.is-error { display: none; }
 .nt-math.is-stale { opacity: 0.45; }
-.nt-math.is-empty { color: var(--nt-quiet); font: 450 13px/1.4 var(--font); }
+.nt-math.is-empty { color: var(--nt-quiet); font: 400 13px/1.4 var(--font); }
 .nt-cm-host .cm-content .nt-math { cursor: text; }
 .nt-math.is-live { margin: 2px 0 10px; padding: 10px; border-radius: 10px; background: var(--nt-code); }
 .nt-cm-host .cm-tooltip.nt-math-tip {
@@ -806,13 +579,13 @@ div.nt-row-main { cursor: default; }
 .nt-cm-host .cm-tooltip.nt-suggest {
   width: min(256px, calc(100vw - 24px)); max-height: min(292px, 42vh); padding: 6px;
   overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
-  border: 1px solid var(--border); border-radius: 12px;
-  background: var(--surface-2, var(--surface)); color: var(--text); font: 450 14px/1.3 var(--font);
-  box-shadow: 0 8px 24px color-mix(in srgb, #000 36%, transparent); animation: nt-fade-in 0.1s ease-out;
+  border: 1px solid var(--m-menu-line, var(--border-light)); border-radius: var(--m-radius-menu, 12px);
+  background: var(--m-menu-fill, var(--surface)); color: var(--text); font: 400 14px/1.3 var(--font);
+  box-shadow: var(--m-menu-shadow, 0 14px 38px rgba(0, 0, 0, .38)); animation: nt-fade-in 0.1s ease-out;
 }
 .nt-suggest::-webkit-scrollbar { display: none; }
 .nt-suggest-row {
-  display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 8px 0 4px; border-radius: 8px;
+  display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 8px 0 4px; border-radius: var(--m-radius-control, 8px);
   cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
 }
 @media (pointer: coarse) { .nt-suggest-row { min-height: 44px; } }
@@ -821,12 +594,12 @@ div.nt-row-main { cursor: default; }
 .nt-suggest-mark { flex: 0 0 44px; text-align: center; color: var(--nt-quiet); font-weight: 600; overflow: hidden; white-space: nowrap; }
 .nt-suggest-row.is-active .nt-suggest-mark { color: var(--text); }
 .nt-suggest-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nt-suggest-hint { flex: 0 0 auto; color: var(--nt-quiet); font: 450 12px/1 var(--mono); }
+.nt-suggest-hint { flex: 0 0 auto; color: var(--nt-quiet); font: 400 12px/1 var(--mono); }
 .nt-cm-host .cm-tooltip.nt-link-tip {
   max-width: min(320px, calc(100vw - 24px)); min-height: 34px; padding: 0 12px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  border: 1px solid var(--border); border-radius: 9px;
-  background: var(--surface-2, var(--surface)); color: var(--text); font: 550 13px/1 var(--font); cursor: pointer;
+  border: 1px solid var(--border); border-radius: var(--m-radius-row, 8px);
+  background: var(--surface-2, var(--surface)); color: var(--text); font: 500 13px/1 var(--font); cursor: pointer;
   box-shadow: 0 6px 18px color-mix(in srgb, #000 28%, transparent); animation: nt-fade-in 0.1s ease-out;
 }
 @media (pointer: coarse) { .nt-cm-host .cm-tooltip.nt-link-tip { min-height: 44px; } }
@@ -834,9 +607,9 @@ div.nt-row-main { cursor: default; }
 /* ── Quotes, code and dividers in the text ──────────────────────────────── */
 .nt-cm-host .cm-line.nt-cm-quote { padding-left: 12px; box-shadow: inset 2px 0 0 color-mix(in srgb, var(--text) 26%, transparent); }
 .nt-cm-host .cm-line.nt-cm-code { padding: 0 10px; background: var(--nt-code); font-family: var(--mono); font-size: 0.9em; }
-.nt-cm-host .cm-line.nt-cm-code.is-first { padding-top: 6px; border-radius: 8px 8px 0 0; }
+.nt-cm-host .cm-line.nt-cm-code.is-first { padding-top: 6px; border-radius: var(--m-radius-control, 8px) 8px 0 0; }
 .nt-cm-host .cm-line.nt-cm-code.is-last { padding-bottom: 6px; border-radius: 0 0 8px 8px; }
-.nt-cm-host .cm-line.nt-cm-code.is-first.is-last { border-radius: 8px; }
+.nt-cm-host .cm-line.nt-cm-code.is-first.is-last { border-radius: var(--m-radius-control, 8px); }
 .nt-cm-host .cm-line.nt-cm-code.is-fence { height: 9px; padding: 0; font-size: 0; line-height: 0; overflow: hidden; }
 .nt-cm-inline-code { padding: 1px 4px; border-radius: 4px; background: var(--nt-code); }
 .nt-cm-divider { display: inline-block; width: 100%; height: 1px; vertical-align: middle; background: color-mix(in srgb, var(--text) 18%, transparent); }
@@ -847,7 +620,7 @@ div.nt-row-main { cursor: default; }
   display: inline-flex; align-items: center; gap: 5px;
   margin: 2px; padding: 6px 10px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  border-radius: 8px; border: 1px solid var(--border);
+  border-radius: var(--m-radius-control, 8px); border: 1px solid var(--border);
   background: var(--surface-2, var(--surface)); color: var(--text);
   font: 500 13px/1.25 var(--font); cursor: pointer;
   -webkit-tap-highlight-color: transparent; touch-action: manipulation;
@@ -869,26 +642,7 @@ div.nt-row-main { cursor: default; }
 /* Grid-level save-failure banner — surfaces a refused (dead-lettered) write that
    happened with no editor open (a closed-note pin/color, or a back-out after a
    refused save). Never silent: a failed save the user can't see is data loss. */
-.nt-save-err {
-  display: flex; align-items: center; gap: 10px;
-  padding: 9px 16px;
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
-  color: var(--nt-danger-ink); font-size: 13px; flex: 0 0 auto;
-}
-.nt-save-err-msg { flex: 1; }
-.nt-save-err-btn {
-  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  width: fit-content; min-height: var(--card-action-height, 36px); padding: 0 var(--card-action-pad, 16px);
-  border-radius: var(--card-action-radius, 9px);
-  font: 600 var(--card-action-font, 14px)/1.2 var(--font); white-space: nowrap; cursor: pointer;
-  border: 1px solid var(--nt-danger-ink); background: transparent; color: var(--nt-danger-ink);
-  flex-shrink: 0;
-  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
-}
-/* 36px text buttons keep a 44px touch target without growing. */
-@media (any-pointer: coarse) {
-  .nt-empty-action::after, .nt-modal-btn::after, .nt-save-err-btn::after { content: ''; position: absolute; inset: -5px 0; }
-}
+.nt-save-err { flex: 0 0 auto; }
 /* ── Grid offline pill (mobius-ui:SyncPill v2) ──────────────────────────── */
 /* SILENT WHEN HEALTHY: mounted ONLY while offline (never "Saving"/pending
    counts), plain "Offline" copy. Absolute to .nt-root (which is
@@ -899,35 +653,14 @@ div.nt-row-main { cursor: default; }
   z-index: 15;
   display: inline-flex; align-items: center; padding: 9px 14px; border-radius: 999px;
   background: var(--text); border: 1px solid transparent; color: var(--bg);
-  font-size: 12.5px; line-height: 1; font-weight: 650; font-family: var(--font);
+  font-size: 12.5px; line-height: 1; font-weight: 600; font-family: var(--font);
   box-shadow: 0 4px 8px color-mix(in srgb, var(--text) 20%, transparent);
 }
 .nt-sync-pill.is-error { border-color: var(--danger); color: var(--danger); }
 
-/* mobius-ui:Toast v1 — keep in sync; library candidate. */
-.ma-toast {
-  position: absolute; left: 16px; right: 16px; bottom: 16px; z-index: 200;
-  display: flex; align-items: center; gap: 12px; padding: 12px 16px;
-  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-  font-size: 14px; line-height: 1.5; box-shadow: 0 8px 24px rgba(0,0,0,0.4);
-}
-.ma-toast.is-success { border-color: var(--green); }
-.ma-toast.is-error { border-color: var(--danger); }
-/* /mobius-ui:Toast */
-.nt-undo-toast {
-  left: max(16px, var(--nt-safe-left)); right: max(16px, var(--nt-safe-right));
-  bottom: max(16px, var(--nt-safe-bottom)); margin: 0 auto; max-width: 520px;
-  animation: nt-toast-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-.nt-undo-toast-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.nt-undo-toast-action {
-  min-height: 44px; padding: 0 10px; flex: 0 0 auto;
-  border: 0; border-radius: 8px; background: transparent; color: var(--text);
-  font: 700 13px/1 var(--font); cursor: pointer;
-  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
-}
-.nt-undo-toast-action:disabled { color: var(--muted); cursor: default; }
-@media (hover: hover) { .nt-undo-toast-action:not(:disabled):hover { background: var(--nt-hover); } }
+/* A phone page keeps its writing tools at the bottom, so the toast stands above
+   them; an open picker covers the toast. */
+.nt-root:has(.nt-page-tools) ~ .m-toasts { bottom: calc(66px + var(--mobius-safe-bottom, 0px)); }
 @keyframes nt-toast-in { from { opacity: 0.7; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
 
 /* ── Stranded-attachment strip (editor) ─────────────────────────────────── */
@@ -944,7 +677,7 @@ div.nt-row-main { cursor: default; }
 }
 .nt-attach-thumb {
   height: 72px; max-width: 140px; object-fit: cover;
-  border-radius: 8px; border: 1px solid var(--border);
+  border-radius: var(--m-radius-control, 8px); border: 1px solid var(--border);
   background: var(--surface); flex-shrink: 0;
   /* Constrain pre-existing Ultra HDR thumbnails to SDR (see .nt-card-thumb). */
   dynamic-range-limit: standard;
@@ -955,32 +688,18 @@ ${TONE_CSS}
 
 /* Reduced motion keeps state changes legible without movement. */
 @media (prefers-reduced-motion: reduce) {
-  .nt-spinner {
-    animation: none;
-    border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
-    box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--accent) 9%, transparent);
-  }
-  .nt-undo-toast, .is-sheet .nt-folder-picker, .nt-page-cover { animation: none; }
-  .nt-views, .nt-views::before,
+  .is-sheet .nt-folder-picker, .nt-page-cover { animation: none; }
+  .nt-views,
   .nt-masonry.is-live,
   .nt-masonry.is-live .nt-tile.is-settled,
   .nt-card,
   .nt-card-bar > *,
-  .nt-new-note-btn,
-  .nt-view-btn,
   .nt-row-chevron,
-  .nt-empty-action,
-  .nt-search-wrap,
-  .nt-search-clear,
   .nt-icon-btn,
   .nt-swatch,
-  .nt-modal-btn,
   .nt-cm-file-chip { transition: none; }
-  .nt-new-note-btn:active,
-  .nt-empty-action:active,
   .nt-icon-btn:active,
   .nt-swatch:active,
-  .nt-modal-btn:active,
   .nt-cm-file-chip:active { transform: none; }
 }
 `
