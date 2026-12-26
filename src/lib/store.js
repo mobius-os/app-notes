@@ -11,7 +11,7 @@
 // (immutable, dedup'd). index.json is a DERIVED cache (titles/snippets) — rebuilt
 // from the notes, never authoritative.
 
-import { buildIndex } from './index-cache.js'
+import { buildIndex, withNote } from './index-cache.js'
 import { attachmentPath, extFromType } from './attachments.js'
 import { folderPath } from './folders.js'
 
@@ -34,6 +34,13 @@ function extFromName(name) {
 // cold-load + the dreaming agent; discard-and-rebuild if ever stale.
 export async function writeIndex(notes) {
   return S().set('index.json', buildIndex(notes))
+}
+
+// Add one note written outside the open app. The open app rewrites the index
+// from its own list later; the next full list puts this note back if it did not
+// know it yet.
+export async function addToIndex(note) {
+  return S().set('index.json', withNote(await readIndex(), note))
 }
 
 export async function readIndex() {

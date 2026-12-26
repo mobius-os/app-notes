@@ -8,6 +8,9 @@ Two views share the same notes. **Notes** is a wall of cards in columns, newest
 first, edited in place. **Folders** is a tree beside a full note page. Notes work offline and
 save through the platform's storage system.
 
+**Save to Notes** in the "…" menu under a chat reply keeps that reply as a note,
+without leaving the chat.
+
 While writing, `$…$` and `$$…$$` draw live, `\` inside a formula suggests commands
 (Tab moves through the blanks), and `/` inserts headings, lists, quotes, code and
 formulas. On a keyboard, `N` starts a note and `/` searches.

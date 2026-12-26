@@ -40,6 +40,7 @@ import UndoToast from './ui/UndoToast.jsx'
 import { Icon } from './ui/icons.jsx'
 import { idleDocumentPath } from './lib/runtime-compat.js'
 import { noteDisplayName } from './lib/note-label.js'
+import { noteIdFromIntent } from './lib/from-chat.js'
 
 // A no-op document handle: the value the open-note hook returns under the
 // unit-test harness, where window.mobius
@@ -322,7 +323,7 @@ export default function App({ appId }) {
       if (Array.isArray(layout?.expanded)) setExpanded(new Set(layout.expanded))
       // Fast cold-load: the index is a strictly-derived cache, so render its
       // placeholders immediately while the authoritative files are enumerated.
-      store.readIndex()
+      const cachedShown = store.readIndex()
         .then((index) => {
           const cached = notesFromIndex(index)
           if (live && cached.length) {
@@ -332,6 +333,7 @@ export default function App({ appId }) {
         })
         .catch(() => {})
       const [canonical] = await Promise.all([collection.list().catch(() => null), loadFolders()])
+      if (canonical == null) await cachedShown
       if (!live) return
       setLoading(false)
       if (canonical == null) {
@@ -489,6 +491,35 @@ export default function App({ appId }) {
     if (!(await leaveOpenNote())) return
     showNote(id, { layout, ...options })
   }, [ensureAuthoritative, leaveOpenNote, showNote])
+
+  // `note:<id>` (Save to Notes offers it) opens that note. It may be newer than
+  // this view's list, when Notes was already open, so it is read first.
+  const [askedFor, setAskedFor] = useState(null) // the note a chat asked to open
+  const openNoteRef = useRef(openNote)
+  openNoteRef.current = openNote
+  useEffect(() => {
+    const onIntent = (event) => {
+      if (event.source !== window.parent || event.data?.type !== 'moebius:app-intent') return
+      const id = noteIdFromIntent(event.data.intent)
+      if (id) setAskedFor({ id })
+    }
+    window.addEventListener('message', onIntent)
+    return () => window.removeEventListener('message', onIntent)
+  }, [])
+  useEffect(() => {
+    // The other notes come first: opened before them, it would stand in for them.
+    if (!askedFor || loading) return
+    const { id } = askedFor
+    setAskedFor(null)
+    ;(async () => {
+      if (!notesRef.current.some((n) => n.meta.id === id)) {
+        const loaded = await collection.load(id).catch(() => null)
+        if (!loaded) return
+        setNotesNow((prev) => (prev.some((n) => n.meta.id === id) ? prev : [loaded, ...prev]))
+      }
+      openNoteRef.current(id).catch(() => {})
+    })()
+  }, [askedFor, loading, collection, setNotesNow])
 
   const revealFolder = useCallback((id) => {
     const trail = folderTrail(foldersRef.current, id).map((f) => f.id)
