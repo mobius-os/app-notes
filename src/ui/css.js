@@ -953,6 +953,57 @@ div.nt-row-main { cursor: default; }
 /* ── Per-note color tones (generated from NOTE_COLORS) ──────────────────── */
 ${TONE_CSS}
 
+/* ── Save to Notes (a component under a chat reply) ─────────────────────── */
+/* It sits on the chat's own background: no card, no page padding. The 4px
+   keeps the focus ring inside the frame. */
+.nt-saver {
+  --nt-quiet: color-mix(in srgb, var(--text) 62%, var(--muted));
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 4px;
+  color: var(--text); font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+.nt-saver-form { display: flex; flex-direction: column; gap: 8px; }
+.nt-saver-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.nt-saver-title {
+  width: 100%; min-height: 44px; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); color: var(--text);
+  /* 16px stops iOS Safari zoom-on-focus */
+  font: 600 16px/1.2 var(--font);
+}
+.nt-saver-title:focus-visible { outline: none; border-color: var(--focus-edge, var(--accent)); }
+.nt-saver-preview {
+  max-height: 7.6em; overflow: hidden;
+  padding: 8px 12px; border-left: 2px solid var(--border);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: 13px; line-height: 1.45; color: var(--nt-quiet);
+  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+.nt-saver-preview.is-short { -webkit-mask-image: none; mask-image: none; }
+.nt-saver-note { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.nt-saver-note.is-error { color: var(--danger-text, var(--text)); }
+.nt-saver-done { margin: 0; font-size: 14px; line-height: 1.4; font-weight: 600; }
+.nt-saver-done:empty { margin-bottom: -8px; }
+.nt-saver-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.nt-saver-row .nt-saver-note { flex: 1 1 140px; }
+.nt-saver-btn {
+  min-height: 44px; padding: 0 16px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: transparent; color: var(--text);
+  font: 600 14px/1 var(--font); cursor: pointer;
+  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  transition: transform 0.1s ease;
+}
+.nt-saver-btn:active { transform: scale(0.97); }
+.nt-saver-btn.is-primary {
+  border-color: transparent;
+  background: var(--strong-fill, var(--text)); color: var(--strong-fg, var(--bg));
+}
+.nt-saver-btn:disabled { cursor: default; opacity: 0.6; transform: none; }
+
 /* Reduced motion keeps state changes legible without movement. */
 @media (prefers-reduced-motion: reduce) {
   .nt-spinner {
@@ -975,12 +1026,14 @@ ${TONE_CSS}
   .nt-icon-btn,
   .nt-swatch,
   .nt-modal-btn,
+  .nt-saver-btn,
   .nt-cm-file-chip { transition: none; }
   .nt-new-note-btn:active,
   .nt-empty-action:active,
   .nt-icon-btn:active,
   .nt-swatch:active,
   .nt-modal-btn:active,
+  .nt-saver-btn:active,
   .nt-cm-file-chip:active { transform: none; }
 }
 `

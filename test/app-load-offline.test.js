@@ -157,6 +157,32 @@ test('offline cold load keeps the cached index placeholders instead of wiping to
   teardown()
 })
 
+test('a note asked for before the cached list is read opens among the others, offline', async () => {
+  teardown()
+  const env = makeEnv({ online: false })
+  env.seed('index.json', { notes: [...placeholderIndex('a', 'Alpha', 'one').notes, ...placeholderIndex('b', 'Beta', 'two').notes] })
+  env.seed('notes/new.json', canonicalNote('new', 'From a chat', 'words'))
+  env.setListNull()
+  const { storage } = globalThis.window.mobius
+  const get = storage.get
+  let readIndex
+  const held = new Promise((r) => { readIndex = r })
+  storage.get = async (path) => { if (path === 'index.json') await held; return get(path) }
+  globalThis.window.parent = {}
+
+  shim.mount(() => App({ appId: '1', token: 't' }))
+  await flush()
+  globalThis.window.dispatchEvent({ type: 'message', source: globalThis.window.parent, data: { type: 'moebius:app-intent', intent: 'note:new' } })
+  await flush()
+  assert.equal(gridEl(), null, 'it waits for the list')
+  readIndex()
+  await flush()
+  assert.deepEqual(gridEl().props.notes.map((n) => n.meta.id).sort(), ['a', 'b', 'new'])
+  await new Promise((r) => setTimeout(r, 300))
+  assert.equal(env.store.get('index.json').notes.length, 3, 'and the cached list keeps them all')
+  teardown()
+})
+
 test('offline cold load without an index explains that no notes are cached yet', async () => {
   teardown()
   const env = makeEnv({ online: false })
