@@ -41,6 +41,7 @@ test('the frame, header, buttons, dialogs and states come from the shared kit', 
 test('the app\'s own small buttons meet the 44px touch floor', () => {
   assert.match(CSS, new RegExp(inBlock('.nt-icon-btn').source + 'width:\\s*44px'), '.nt-icon-btn is a 44px hit target')
   assert.match(CSS, new RegExp(inBlock('.nt-search .m-search__input').source + 'height:\\s*44px'), 'the 36px search pill takes a 44px touch')
+  assert.doesNotMatch(CSS, /\.nt-search \.m-search__clear \{[^}]*(width|height):/, 'the × keeps the size the kit gives it on touch')
   assert.match(CSS, /\.nt-views \.m-seg__item::after \{[^}]*inset: -8px 0/, 'the 28px view buttons reach 44px on touch')
   assert.match(CSS, new RegExp(inBlock('.nt-cm-checkbox-hit').source + 'height:\\s*44px'), 'editor checkbox hit target is 44px')
   assert.match(CSS, new RegExp(inBlock('.nt-cm-file-chip').source + 'min-height:\\s*44px'), 'editor file chip is >= 44px')
@@ -128,7 +129,9 @@ test('search and deletion recovery expose direct reversible actions', () => {
   assert.match(APP, /filtered\s*\? <Button[^>]*onClick=\{onClear\}>Clear search/, 'no-results state exposes the same recovery action')
   assert.match(APP, /const undoDelete = useCallback[\s\S]*collection\.update\(meta\.id[\s\S]*item_restored/, 'Undo restores the exact removed note through the collection writer')
   assert.match(APP, /You can undo for a few seconds/, 'delete confirmation names the reversible recovery window')
-  assert.match(UNDO_TOAST, /useToast\(\)[\s\S]*'Try again' : 'Undo'/, 'delete recovery uses the kit toast and can be retried')
+  assert.match(UNDO_TOAST, /useToast\(\)[\s\S]*label: 'Undo'/, 'delete recovery uses the kit toast')
+  assert.match(APP, /recentlyDeleted\?\.error && \([\s\S]*?onClick=\{undoDelete\}>Try again<[\s\S]*?onDismiss=\{finishDeleteUndoWindow\}/,
+    'a failed undo can be retried until it is dismissed, which ends it')
   assert.match(CSS, /\.nt-root:has\(\.nt-page-tools\) ~ \.m-toasts/, 'the toast never covers the writing tools of a phone page')
 })
 

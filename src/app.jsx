@@ -114,6 +114,8 @@ function NoNotes({ filtered, unavailableOffline, onCreate, onClear }) {
   )
 }
 
+// A crash while drawing the app says so and is reported (`error {source:'boundary'}`)
+// instead of leaving a blank frame. It can only catch errors thrown by its children.
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props)
@@ -959,11 +961,17 @@ export default function App({ appId }) {
       {/* A change made outside the open editor (a card's tools, a folder, a delete)
           that was refused has no editor status to show it, so it is reported here. */}
       {saveError && saveError.id !== editing?.meta.id && (
-        <div className="nt-save-err" role="alert" aria-live="assertive">
-          <Banner tone="danger" dismissLabel="Dismiss save error" onDismiss={() => setSaveError(null)}>
-            <span className="nt-save-err-msg">{saveError.message}</span>
-          </Banner>
-        </div>
+        <Banner className="nt-save-err" role="alert" tone="danger" dismissLabel="Dismiss save error" onDismiss={() => setSaveError(null)}>
+          <span className="nt-save-err-msg">{saveError.message}</span>
+        </Banner>
+      )}
+      {/* A failed undo stays until it works or is dismissed: it holds the only copy of the note. */}
+      {recentlyDeleted?.error && (
+        <Banner className="nt-save-err" role="alert" tone="danger"
+          action={<Button size="sm" variant="outline" onClick={undoDelete}>Try again</Button>}
+          dismissLabel="Dismiss restore error" onDismiss={finishDeleteUndoWindow}>
+          {recentlyDeleted.error}
+        </Banner>
       )}
       {view.layout === 'wall' || loading
         ? (

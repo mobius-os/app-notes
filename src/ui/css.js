@@ -77,7 +77,7 @@ export const CSS = `
 .nt-search { flex: 1 1 0; max-width: 460px; min-height: var(--m-control-md, 36px); margin: 0 auto; }
 /* The field is 36px to the eye and 44px to a finger. */
 .nt-search .m-search__input { height: 44px; min-height: 44px; margin: -5px 0; }
-.nt-search .m-search__clear { width: 32px; height: 32px; margin-right: 1px; }
+.nt-search .m-search__clear { margin-block: -5px; }
 .nt-views { flex: 0 0 auto; overflow: visible; }
 .nt-views .m-seg__item { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 28px; }
 @media (any-pointer: coarse) { .nt-views .m-seg__item::after { content: ''; position: absolute; inset: -8px 0; } }
