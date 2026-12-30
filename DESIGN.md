@@ -182,6 +182,8 @@ resurrect on the next migration.
   autocomplete is not among the modules the platform supports for apps.
 - No native dialogs are used; confirmations are in-app and accessible.
 - Touch targets meet the 44px floor and text inputs avoid iOS zoom.
+- The frame, header, buttons, dialogs, empty and loading states, and toasts come from
+  `@mobius/ui`. Notes styles only the wall, cards, folder tree, pickers and writing page.
 - There is one editor. On the wall it replaces the card inside the same tile; in
   the folder view, and on "Open as page", it is a page. Neither is a modal.
 - Tiles are measured and placed by `top`/`left`, not transforms, because the

@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   Check,
+  ChevronLeft,
   ChevronRightMd,
   ColorTheme,
   Edit,
@@ -45,6 +46,7 @@ const SDK_ICONS = {
   undo: Undo,
   grid: Grid,
   chevron: ChevronRightMd,
+  chevronLeft: ChevronLeft,
   expand: ExpandMd,
 }
 

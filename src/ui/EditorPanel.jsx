@@ -44,7 +44,7 @@ const keepFocus = (event) => event.preventDefault()
 export default function EditorPanel({
   note, onSave, onBack, onDelete, resolveAttachment, putAttachment, status, forceSave,
   closeRequestRef, actionsRef, inactive = false, isDraft = false,
-  variant = 'page', showBack = true, toolsBelow = false, focusOn = null,
+  variant = 'page', showBack = true, backLabel = 'Notes', toolsBelow = false, focusOn = null,
   folders = [], onCreateFolder, onFolderUsed, onOpenPage,
 }) {
   const inCard = variant === 'card'
@@ -671,8 +671,8 @@ export default function EditorPanel({
     >
       <header className="nt-page-bar">
         {showBack && (
-          <button type="button" onClick={() => closeEditor()} aria-label="Back" title="Back" disabled={closing} className="nt-icon-btn">
-            <Icon name="back" size={18} />
+          <button type="button" className="m-back" aria-label={`Back to ${backLabel}`} onClick={() => closeEditor()} disabled={closing}>
+            <Icon name="chevronLeft" size={20} /><span>{backLabel}</span>
           </button>
         )}
         {statusLine || <span className="nt-page-trail">{folder ? folderLabel(folders, folder.id) : ''}</span>}
