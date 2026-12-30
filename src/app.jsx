@@ -930,6 +930,26 @@ export default function App({ appId }) {
     onOpenPage: openPage,
   }
   const pageOnly = view.layout === 'folders' && !!editing && !wide
+  // Shown on whichever screen is in front: a phone page covers the home screen.
+  const notices = (
+    <>
+      {/* A change made outside the open editor (a card's tools, a folder, a delete)
+          that was refused has no editor status to show it, so it is reported here. */}
+      {saveError && saveError.id !== editing?.meta.id && (
+        <Banner className="nt-save-err" role="alert" tone="danger" dismissLabel="Dismiss save error" onDismiss={() => setSaveError(null)}>
+          <span className="nt-save-err-msg">{saveError.message}</span>
+        </Banner>
+      )}
+      {/* A failed undo stays until it works or is dismissed: it holds the only copy of the note. */}
+      {recentlyDeleted?.error && (
+        <Banner className="nt-save-err" role="alert" tone="danger"
+          action={<Button size="sm" variant="outline" onClick={undoDelete}>Try again</Button>}
+          dismissLabel="Dismiss restore error" onDismiss={finishDeleteUndoWindow}>
+          {recentlyDeleted.error}
+        </Banner>
+      )}
+    </>
+  )
 
   return (
     <>
@@ -958,21 +978,7 @@ export default function App({ appId }) {
         aria-hidden={pageOnly ? 'true' : undefined}
         inert={pageOnly ? true : undefined}
       >
-      {/* A change made outside the open editor (a card's tools, a folder, a delete)
-          that was refused has no editor status to show it, so it is reported here. */}
-      {saveError && saveError.id !== editing?.meta.id && (
-        <Banner className="nt-save-err" role="alert" tone="danger" dismissLabel="Dismiss save error" onDismiss={() => setSaveError(null)}>
-          <span className="nt-save-err-msg">{saveError.message}</span>
-        </Banner>
-      )}
-      {/* A failed undo stays until it works or is dismissed: it holds the only copy of the note. */}
-      {recentlyDeleted?.error && (
-        <Banner className="nt-save-err" role="alert" tone="danger"
-          action={<Button size="sm" variant="outline" onClick={undoDelete}>Try again</Button>}
-          dismissLabel="Dismiss restore error" onDismiss={finishDeleteUndoWindow}>
-          {recentlyDeleted.error}
-        </Banner>
-      )}
+      {!pageOnly && notices}
       {view.layout === 'wall' || loading
         ? (
           <div className="nt-scroll">
@@ -1031,6 +1037,7 @@ export default function App({ appId }) {
 
       {pageOnly && (
         <div className="nt-page-cover">
+          {notices}
           <EditorPanel key={editing.meta.id} {...editor} backLabel={view.from ? 'Notes' : 'Folders'} toolsBelow />
         </div>
       )}

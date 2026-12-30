@@ -148,8 +148,8 @@ after(() => { try { shim.unmount() } catch {} ; try { rmSync(BUNDLE) } catch {} 
 async function flush(n = 16) {
   for (let i = 0; i < n; i++) { await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)) }
 }
-function safeFind(pred) {
-  const stack = [shim.tree()]; const seen = new Set(); let guard = 0
+function safeFind(pred, root = shim.tree()) {
+  const stack = [root]; const seen = new Set(); let guard = 0
   while (stack.length) {
     const n = stack.pop()
     if (++guard > 200000) return null
@@ -226,5 +226,44 @@ test('a real edit advances revision metadata once and stores its precomputed con
   assert.equal(saved.meta.mobius_rev, 5)
   assert.equal(saved.meta.parent_rev, 4)
   assert.match(saved.meta.content_hash, /^[a-f0-9]{64}$/)
+  shim.unmount()
+})
+
+// The whole app is mounted here, so this also covers where a refused undo is reported.
+test('a failed undo is shown on the phone page that covers the home screen', async () => {
+  const note = (id) => ({ meta: { id, title: id, type: 'note', color: null, pinned: false, attachments: [], updated: '2026-01-01T00:00:00.000Z' }, body: id })
+  env.seed('layout.json', { view: 'folders' })
+  env.seed(notePath('gone'), note('gone'))
+  env.seed(notePath('open'), note('open'))
+  shim.mount(() => App({ appId: '1', token: 't' }))
+  await flush()
+  const within = (className) => safeFind((n) => n.props?.className === className)
+  const withProp = (name, root) => safeFind((n) => n.props && name in n.props, root)
+  const failure = (root) => safeFind((n) => n.props?.dismissLabel === 'Dismiss restore error', root)
+
+  withProp('onOpenNote').props.onOpenNote('gone')
+  await flush()
+  withProp('onDelete', within('nt-page-cover')).props.onDelete('gone')
+  await flush()
+  safeFind((n) => n.props?.title === 'Delete note?').props.onConfirm()
+  await flush()
+  assert.equal(env.store.has(notePath('gone')), false, 'the note is deleted')
+
+  withProp('onOpenNote').props.onOpenNote('open')
+  await flush()
+  const { storage } = window.mobius
+  const write = storage.durableWrite
+  storage.durableWrite = async () => { throw new Error('refused') }
+  await withProp('onUndo').props.onUndo()
+  await flush()
+  storage.durableWrite = write
+
+  const banner = failure(within('nt-page-cover'))
+  assert.ok(banner, 'the failure is on the open page')
+  assert.equal(failure(within('nt-home')), null, 'and not hidden behind it as well')
+  await banner.props.action.props.onClick()
+  await flush()
+  assert.ok(env.store.has(notePath('gone')), 'trying again brings the note back')
+  assert.equal(failure(), null)
   shim.unmount()
 })

@@ -64,8 +64,8 @@ export const CSS = `
 }
 /* /mobius-ui:Scrollskin */
 
-/* The pickers are drawn outside the app's frame, so they bring the ring along. */
-:where([data-nt-popover]) :where(button, input, [tabindex]:not([tabindex="-1"])):focus-visible {
+/* The pickers and Save to Notes are drawn outside the app's frame, so they bring the ring along. */
+:where(.nt-saver, [data-nt-popover]) :where(button, input, [tabindex]:not([tabindex="-1"])):focus-visible {
   outline: var(--m-focus-ring, 2px solid var(--accent)); outline-offset: var(--m-focus-gap, 2px);
 }
 
@@ -444,12 +444,12 @@ div.nt-row-main { cursor: default; }
 .nt-tree-hint { padding: 12px; }
 .nt-page-pane { flex: 1; min-width: 0; display: flex; }
 .nt-page-hint { margin: auto; padding: 24px; }
-.nt-page-cover { position: absolute; inset: 0; z-index: 20; display: flex; background: var(--bg); padding-top: var(--nt-safe-top); animation: nt-page-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.nt-page-cover { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--bg); padding-top: var(--nt-safe-top); animation: nt-page-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
 @keyframes nt-page-in { from { opacity: 0; transform: translateX(18px); } }
 @keyframes nt-fade-in { from { opacity: 0; } }
 
 /* ── Note page ──────────────────────────────────────────────────────────── */
-.nt-page { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); outline: none; }
+.nt-page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); outline: none; }
 /* Beside the tree, the page's color runs on to the edge of the window. */
 .nt-page-pane .nt-page { position: relative; }
 .nt-page-pane .nt-page::after {
@@ -607,8 +607,8 @@ div.nt-row-main { cursor: default; }
 /* ── Quotes, code and dividers in the text ──────────────────────────────── */
 .nt-cm-host .cm-line.nt-cm-quote { padding-left: 12px; box-shadow: inset 2px 0 0 color-mix(in srgb, var(--text) 26%, transparent); }
 .nt-cm-host .cm-line.nt-cm-code { padding: 0 10px; background: var(--nt-code); font-family: var(--mono); font-size: 0.9em; }
-.nt-cm-host .cm-line.nt-cm-code.is-first { padding-top: 6px; border-radius: var(--m-radius-control, 8px) 8px 0 0; }
-.nt-cm-host .cm-line.nt-cm-code.is-last { padding-bottom: 6px; border-radius: 0 0 8px 8px; }
+.nt-cm-host .cm-line.nt-cm-code.is-first { padding-top: 6px; border-radius: var(--m-radius-control, 8px) var(--m-radius-control, 8px) 0 0; }
+.nt-cm-host .cm-line.nt-cm-code.is-last { padding-bottom: 6px; border-radius: 0 0 var(--m-radius-control, 8px) var(--m-radius-control, 8px); }
 .nt-cm-host .cm-line.nt-cm-code.is-first.is-last { border-radius: var(--m-radius-control, 8px); }
 .nt-cm-host .cm-line.nt-cm-code.is-fence { height: 9px; padding: 0; font-size: 0; line-height: 0; overflow: hidden; }
 .nt-cm-inline-code { padding: 1px 4px; border-radius: 4px; background: var(--nt-code); }
