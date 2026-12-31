@@ -127,10 +127,10 @@ test('new-note actions stay visible without a footer-obscuring floating overlay'
 test('search and deletion recovery expose direct reversible actions', () => {
   assert.match(TOP_BAR, /<SearchField/, 'the kit field carries a one-tap clear control')
   assert.match(APP, /filtered\s*\? <Button[^>]*onClick=\{onClear\}>Clear search/, 'no-results state exposes the same recovery action')
-  assert.match(APP, /const undoDelete = useCallback[\s\S]*collection\.update\(meta\.id[\s\S]*item_restored/, 'Undo restores the exact removed note through the collection writer')
+  assert.match(APP, /const restoreNote = useCallback[\s\S]*collection\.update\(meta\.id[\s\S]*item_restored/, 'Undo restores the exact removed note through the collection writer')
   assert.match(APP, /You can undo for a few seconds/, 'delete confirmation names the reversible recovery window')
   assert.match(UNDO_TOAST, /useToast\(\)[\s\S]*label: 'Undo'/, 'delete recovery uses the kit toast')
-  assert.match(APP, /recentlyDeleted\?\.error && \([\s\S]*?onClick=\{undoDelete\}>Try again<[\s\S]*?onDismiss=\{finishDeleteUndoWindow\}/,
+  assert.match(APP, /failedUndos\.map\([\s\S]*?onClick=\{\(\) => retryUndo\(id\)\}>Try again<[\s\S]*?onDismiss=\{\(\) => dismissFailedUndo\(id\)\}/,
     'a failed undo can be retried until it is dismissed, which ends it')
   assert.match(CSS, /\.nt-root:has\(\.nt-page-tools\) ~ \.m-toasts/, 'the toast never covers the writing tools of a phone page')
 })

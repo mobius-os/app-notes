@@ -32,6 +32,7 @@ import { makeNoteCollection } from './lib/collection.js'
 import { notePath } from './lib/note-doc.js'
 import { migrateLegacyNotes } from './lib/migrate.js'
 import { useFolders } from './ui/useFolders.js'
+import { useDeleteUndo } from './ui/useDeleteUndo.js'
 import TopBar from './ui/TopBar.jsx'
 import Grid from './ui/Grid.jsx'
 import FolderView from './ui/FolderView.jsx'
@@ -174,7 +175,6 @@ export default function App({ appId }) {
   const rootRef = useRef(null)
   const [draft, setDraft] = useState(null)
   const [confirmId, setConfirmId] = useState(null)
-  const [recentlyDeleted, setRecentlyDeleted] = useState(null)
   const [saveError, setSaveError] = useState(null)
   // Ids whose LAST durable write was REFUSED (dead-lettered). The optimistic
   // upsert leaves such a note's in-memory value equal to its editor buffer, which
@@ -183,7 +183,6 @@ export default function App({ appId }) {
   // to re-issue the write regardless of buffer equality, until it lands.
   const [failedSaveIds, setFailedSaveIds] = useState(() => new Set())
   const indexTimer = useRef(null)
-  const deleteUndoTimer = useRef(null)
   const navRef = useRef(null)
   // EditorPanel installs its durability-aware close function here. Shell Back
   // must use the same flush-before-leave path as the visible Back button; calling
@@ -193,7 +192,6 @@ export default function App({ appId }) {
   const notesRef = useRef([])
   const draftRef = useRef(null)
   const failedSaveIdsRef = useRef(new Set())
-  const recentlyDeletedRef = useRef(null)
   // Connectivity as REACTIVE state (not a render-time store.isOnline() read, which
   // never updated until an unrelated re-render). Driven by the window online/offline
   // events; going online also re-lists the canonical notes (see the effect below),
@@ -224,11 +222,6 @@ export default function App({ appId }) {
     notesRef.current = next
     setNotes(next)
     return next
-  }, [])
-
-  const setRecentlyDeletedNow = useCallback((next) => {
-    recentlyDeletedRef.current = typeof next === 'function' ? next(recentlyDeletedRef.current) : next
-    setRecentlyDeleted(recentlyDeletedRef.current)
   }, [])
 
   // Unused attachments are cleared once after the notes load, and only until the first
@@ -412,10 +405,9 @@ export default function App({ appId }) {
     }
   }, [notes, loading])
 
-  // Clear pending debounce timers on unmount.
+  // Clear the pending debounce timer on unmount.
   useEffect(() => () => {
     if (indexTimer.current) clearTimeout(indexTimer.current)
-    if (deleteUndoTimer.current) clearTimeout(deleteUndoTimer.current)
   }, [])
 
   // Device Back closes the open note. The note itself opens without waiting for the
@@ -744,11 +736,24 @@ export default function App({ appId }) {
     saveLayout({ view: layout, expanded: [...expanded] })
   }, [expanded, leaveOpenNote, releaseBack, setViewNow])
 
-  const finishDeleteUndoWindow = useCallback(() => {
-    if (deleteUndoTimer.current) clearTimeout(deleteUndoTimer.current)
-    deleteUndoTimer.current = null
-    setRecentlyDeletedNow(null)
-  }, [setRecentlyDeletedNow])
+  const restoreNote = useCallback(async ({ meta, body }) => {
+    try {
+      await collection.update(meta.id, () => ({ meta, body }))
+    } catch (err) {
+      window.mobius?.signal?.('error', { message: err?.message ?? 'restore failed', source: 'undoDelete' })
+      return false
+    }
+    setNotesNow((prev) => (
+      prev.some((note) => note.meta.id === meta.id)
+        ? prev
+        : [{ meta, body }, ...prev]
+    ))
+    window.mobius?.signal?.('item_restored', { type: meta.type || 'note' })
+    return true
+  }, [collection, setNotesNow])
+  const {
+    undoable, failedUndos, offerUndo, undoDelete, retryUndo, dismissFailedUndo,
+  } = useDeleteUndo(restoreNote)
 
   // Leave the open note: back to the wall or tree it was opened from.
   const showHome = useCallback(() => {
@@ -772,7 +777,6 @@ export default function App({ appId }) {
     }
     if (n) {
       try {
-        finishDeleteUndoWindow()
         await collection.remove(id)
         window.mobius?.signal?.('item_deleted', { type: n.meta.type || 'note' })
       } catch (err) {
@@ -787,43 +791,8 @@ export default function App({ appId }) {
       releaseBack()
       showHome()
     }
-    if (n) {
-      const pending = {
-        note: { meta: n.meta, body: n.body },
-        label: noteDisplayName(n.meta, n.body),
-        restoring: false,
-        error: '',
-      }
-      setRecentlyDeletedNow(pending)
-      deleteUndoTimer.current = setTimeout(finishDeleteUndoWindow, 6500)
-    }
-  }, [draft, notes, releaseBack, showHome, collection, setDraftNow, setNotesNow, finishDeleteUndoWindow, setRecentlyDeletedNow])
-
-  const undoDelete = useCallback(async () => {
-    const pending = recentlyDeletedRef.current
-    if (!pending || pending.restoring) return
-    if (deleteUndoTimer.current) clearTimeout(deleteUndoTimer.current)
-    deleteUndoTimer.current = null
-    setRecentlyDeletedNow({ ...pending, restoring: true, error: '' })
-    const { meta, body } = pending.note
-    try {
-      await collection.update(meta.id, () => ({ meta, body }))
-      setNotesNow((prev) => (
-        prev.some((note) => note.meta.id === meta.id)
-          ? prev
-          : [{ meta, body }, ...prev]
-      ))
-      setRecentlyDeletedNow(null)
-      window.mobius?.signal?.('item_restored', { type: meta.type || 'note' })
-    } catch (err) {
-      window.mobius?.signal?.('error', { message: err?.message ?? 'restore failed', source: 'undoDelete' })
-      setRecentlyDeletedNow({
-        ...pending,
-        restoring: false,
-        error: 'Could not restore the note. Try again.',
-      })
-    }
-  }, [collection, setNotesNow, setRecentlyDeletedNow])
+    if (n) offerUndo({ meta: n.meta, body: n.body }, noteDisplayName(n.meta, n.body))
+  }, [draft, notes, releaseBack, showHome, collection, setDraftNow, setNotesNow, offerUndo])
 
   // The editor calls this once its text is saved. `switching` means another note
   // opens next, so only the blank-note cleanup applies. False keeps the note open.
@@ -941,13 +910,13 @@ export default function App({ appId }) {
         </Banner>
       )}
       {/* A failed undo stays until it works or is dismissed: it holds the only copy of the note. */}
-      {recentlyDeleted?.error && (
-        <Banner className="nt-save-err" role="alert" tone="danger"
-          action={<Button size="sm" variant="outline" onClick={undoDelete}>Try again</Button>}
-          dismissLabel="Dismiss restore error" onDismiss={finishDeleteUndoWindow}>
-          {recentlyDeleted.error}
+      {failedUndos.map(({ note: { meta: { id } }, label, restoring }) => (
+        <Banner key={id} className="nt-save-err" role="alert" tone="danger"
+          action={<Button size="sm" variant="outline" loading={restoring} aria-label={`Try again to restore “${label}”`} onClick={() => retryUndo(id)}>Try again</Button>}
+          dismissLabel={`Dismiss restore error for “${label}”`} onDismiss={() => dismissFailedUndo(id)}>
+          Could not restore “{label}”.
         </Banner>
-      )}
+      ))}
     </>
   )
 
@@ -1063,12 +1032,12 @@ export default function App({ appId }) {
         onCancel={() => setDeletingFolder(null)}
       />
 
-      <UndoToast deleted={recentlyDeleted} onUndo={undoDelete} />
+      <UndoToast deleted={undoable} onUndo={undoDelete} />
 
       {/* Silent when healthy: the pill mounts ONLY when offline, and not over the
           editor overlay (which shows its own 'Offline' status). Plain copy, no
           counts/timestamps. */}
-      {!online && !editing && !recentlyDeleted && (
+      {!online && !editing && !undoable && (
         <div className="nt-sync-pill" role="status">Offline</div>
       )}
     </AppShell>

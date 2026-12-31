@@ -239,7 +239,7 @@ test('a failed undo is shown on the phone page that covers the home screen', asy
   await flush()
   const within = (className) => safeFind((n) => n.props?.className === className)
   const withProp = (name, root) => safeFind((n) => n.props && name in n.props, root)
-  const failure = (root) => safeFind((n) => n.props?.dismissLabel === 'Dismiss restore error', root)
+  const failure = (root) => safeFind((n) => n.props?.dismissLabel?.startsWith('Dismiss restore error'), root)
 
   withProp('onOpenNote').props.onOpenNote('gone')
   await flush()
@@ -265,5 +265,80 @@ test('a failed undo is shown on the phone page that covers the home screen', asy
   await flush()
   assert.ok(env.store.has(notePath('gone')), 'trying again brings the note back')
   assert.equal(failure(), null)
+  shim.unmount()
+})
+
+const failedUndo = () => safeFind((n) => n.props?.dismissLabel?.startsWith('Dismiss restore error'))
+const undoToast = () => safeFind((n) => n.props && 'onUndo' in n.props).props
+async function mountFolders(...ids) {
+  env.seed('layout.json', { view: 'folders' })
+  for (const id of ids) {
+    env.seed(notePath(id), { meta: { id, title: id, type: 'note', color: null, pinned: false, attachments: [], updated: '2026-01-01T00:00:00.000Z' }, body: `${id} text` })
+  }
+  shim.mount(() => App({ appId: '1', token: 't' }))
+  await flush()
+}
+async function deleteNote(id) {
+  safeFind((n) => n.props && 'onOpenNote' in n.props).props.onOpenNote(id)
+  await flush()
+  safeFind((n) => n.props && 'onDelete' in n.props).props.onDelete(id)
+  await flush()
+  safeFind((n) => n.props?.title === 'Delete note?').props.onConfirm()
+  await flush()
+}
+
+test('a note whose undo failed survives deleting another note', async () => {
+  await mountFolders('first', 'second', 'third')
+  const { storage } = window.mobius
+  const write = storage.durableWrite
+
+  await deleteNote('first')
+  storage.durableWrite = async () => { throw new Error('refused') }
+  await undoToast().onUndo()
+  await flush()
+  assert.ok(failedUndo(), 'the failed undo is reported')
+
+  await deleteNote('second')
+  assert.ok(failedUndo(), 'the first note can still be brought back')
+  assert.match(failedUndo().props.dismissLabel, /first/)
+  assert.equal(undoToast().deleted.label, 'second', 'and the second delete can be undone')
+
+  // Deleting a third note while the second is still being restored.
+  let refuse
+  storage.durableWrite = () => new Promise((_, reject) => { refuse = () => reject(new Error('refused')) })
+  const restoring = undoToast().onUndo()
+  await flush()
+  await deleteNote('third')
+  refuse()
+  await restoring
+  await flush()
+  assert.equal(undoToast().deleted.label, 'third', 'the late failure leaves the newest undo alone')
+  storage.durableWrite = write
+
+  while (failedUndo()) {
+    await failedUndo().props.action.props.onClick()
+    await flush()
+  }
+  await undoToast().onUndo()
+  await flush()
+  for (const id of ['first', 'second', 'third']) assert.equal(env.store.get(notePath(id))?.body, `${id} text`)
+  shim.unmount()
+})
+
+test('a refused delete leaves the previous undo in place', async () => {
+  await mountFolders('first', 'second')
+  const { storage } = window.mobius
+  const erase = storage.remove
+
+  await deleteNote('first')
+  storage.remove = async () => { throw new Error('refused') }
+  await deleteNote('second')
+  storage.remove = erase
+  assert.ok(env.store.has(notePath('second')), 'the second note is still here')
+
+  assert.equal(undoToast().deleted?.label, 'first')
+  await undoToast().onUndo()
+  await flush()
+  assert.ok(env.store.has(notePath('first')))
   shim.unmount()
 })
