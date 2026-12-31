@@ -52,6 +52,7 @@
     "src/ui/css.js",
     "src/ui/icons.jsx",
     "src/ui/theme.js",
+    "src/ui/useDeleteUndo.js",
     "src/ui/useFolders.js"
   ],
   "icon": "icon.png",
