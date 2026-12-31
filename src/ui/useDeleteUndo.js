@@ -20,6 +20,13 @@ export function useDeleteUndo(restoreNote) {
     setFailedUndos(failedRef.current)
   }, [])
   useEffect(() => () => clearTimeout(timer.current), [])
+  // Replaces the entry in place, or adds it back if it was dismissed during a retry.
+  const keepFailed = useCallback((failed) => {
+    const isSame = (deleted) => deleted.note.meta.id === failed.note.meta.id
+    setFailedNow((prev) => (
+      prev.some(isSame) ? prev.map((deleted) => (isSame(deleted) ? failed : deleted)) : [...prev, failed]
+    ))
+  }, [setFailedNow])
 
   const endUndo = useCallback(() => setUndoableNow(null), [setUndoableNow])
   const offerUndo = useCallback((note, label) => {
@@ -33,13 +40,10 @@ export function useDeleteUndo(restoreNote) {
     const attempt = { ...deleted, restoring: true }
     setUndoableNow(attempt)
     const restored = await restoreNote(deleted.note)
-    if (!restored) {
-      const { id } = deleted.note.meta
-      setFailedNow((prev) => [...prev.filter((failed) => failed.note.meta.id !== id), deleted])
-    }
+    if (!restored) keepFailed(deleted)
     // Another note may have been deleted meanwhile; its own offer stays.
     if (undoableRef.current === attempt) endUndo()
-  }, [restoreNote, setUndoableNow, setFailedNow, endUndo])
+  }, [restoreNote, setUndoableNow, keepFailed, endUndo])
 
   const dismissFailedUndo = useCallback((id) => {
     setFailedNow((prev) => prev.filter((deleted) => deleted.note.meta.id !== id))
@@ -47,13 +51,10 @@ export function useDeleteUndo(restoreNote) {
   const retryUndo = useCallback(async (id) => {
     const failed = failedRef.current.find((deleted) => deleted.note.meta.id === id)
     if (!failed || failed.restoring) return
-    const setRestoring = (restoring) => setFailedNow((prev) => (
-      prev.map((deleted) => (deleted.note.meta.id === id ? { ...deleted, restoring } : deleted))
-    ))
-    setRestoring(true)
+    keepFailed({ ...failed, restoring: true })
     if (await restoreNote(failed.note)) dismissFailedUndo(id)
-    else setRestoring(false)
-  }, [restoreNote, setFailedNow, dismissFailedUndo])
+    else keepFailed(failed)
+  }, [restoreNote, keepFailed, dismissFailedUndo])
 
   return { undoable, failedUndos, offerUndo, undoDelete, retryUndo, dismissFailedUndo }
 }

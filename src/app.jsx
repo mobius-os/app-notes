@@ -770,7 +770,13 @@ export default function App({ appId }) {
       showHome()
       return
     }
-    const n = notes.find((x) => x.meta.id === id)
+    const known = notes.find((x) => x.meta.id === id)
+    // Undo restores what is held here, so it must be the whole note, not a cold-load preview.
+    const n = known && await ensureAuthoritative(id)
+    if (known && !n) {
+      setSaveError({ id, kind: 'delete', message: 'This note is not cached yet. Reconnect to delete it.' })
+      return
+    }
     if (n?.meta?.locked) {
       setSaveError({ id, kind: 'delete', message: 'Unlock this note before deleting it.' })
       return
@@ -792,7 +798,7 @@ export default function App({ appId }) {
       showHome()
     }
     if (n) offerUndo({ meta: n.meta, body: n.body }, noteDisplayName(n.meta, n.body))
-  }, [draft, notes, releaseBack, showHome, collection, setDraftNow, setNotesNow, offerUndo])
+  }, [draft, notes, releaseBack, showHome, collection, ensureAuthoritative, setDraftNow, setNotesNow, offerUndo])
 
   // The editor calls this once its text is saved. `switching` means another note
   // opens next, so only the blank-note cleanup applies. False keeps the note open.

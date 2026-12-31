@@ -342,3 +342,29 @@ test('a refused delete leaves the previous undo in place', async () => {
   assert.ok(env.store.has(notePath('first')))
   shim.unmount()
 })
+
+test('dismissing a failed undo while it is retried keeps the note if the retry fails too', async () => {
+  await mountFolders('first')
+  const { storage } = window.mobius
+  const write = storage.durableWrite
+  await deleteNote('first')
+  let refuse
+  storage.durableWrite = async () => { throw new Error('refused') }
+  await undoToast().onUndo()
+  await flush()
+
+  storage.durableWrite = () => new Promise((_, reject) => { refuse = () => reject(new Error('refused')) })
+  const retrying = failedUndo().props.action.props.onClick()
+  await flush()
+  failedUndo().props.onDismiss()
+  assert.equal(failedUndo(), null)
+  refuse()
+  await retrying
+  await flush()
+  assert.ok(failedUndo(), 'the message is back, because nothing else has the note')
+  storage.durableWrite = write
+  await failedUndo().props.action.props.onClick()
+  await flush()
+  assert.equal(env.store.get(notePath('first'))?.body, 'first text')
+  shim.unmount()
+})

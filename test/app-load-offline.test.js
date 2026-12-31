@@ -224,6 +224,40 @@ test('reconnect re-lists and replaces the placeholders with the canonical record
   teardown()
 })
 
+// Until the notes are listed the grid shows previews, and their cards already offer Delete.
+async function deleteFromPreview(env) {
+  env.seed('index.json', placeholderIndex('a', 'Alpha', 'the real'))
+  env.setListNull()
+  shim.mount(() => App({ appId: '1', token: 't' }))
+  await flush()
+  assert.equal(gridEl().props.notes[0].placeholder, true)
+  safeFind((n) => typeof n.props?.onDelete === 'function').props.onDelete('a')
+  await flush()
+  safeFind((n) => n.props?.title === 'Delete note?').props.onConfirm()
+  await flush()
+}
+
+test('undoing a delete made from a preview restores the whole note', async () => {
+  teardown()
+  const env = makeEnv({ online: false })
+  env.seed('notes/a.json', canonicalNote('a', 'Alpha', 'the **real** body')) // cached, only not listed
+  await deleteFromPreview(env)
+  assert.equal(env.store.has('notes/a.json'), false, 'the note is deleted')
+  await safeFind((n) => n.props && 'onUndo' in n.props).props.onUndo()
+  await flush()
+  assert.equal(env.store.get('notes/a.json')?.body, 'the **real** body')
+  teardown()
+})
+
+test('a note whose whole text cannot be loaded is not deleted', async () => {
+  teardown()
+  const env = makeEnv({ online: false })
+  await deleteFromPreview(env)
+  assert.equal(gridEl()?.props.notes.length, 1, 'the note is still listed')
+  assert.match(JSON.stringify(saveErrEl()), /Reconnect to delete it/)
+  teardown()
+})
+
 test('a normal load persists the derived index.json (index write is an effect, not an in-updater side effect)', async () => {
   teardown()
   const env = makeEnv({ online: true })
